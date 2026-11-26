@@ -226,7 +226,18 @@ function normaliseManualTrainRoutes(
   authority: AllowedTrainMovementAuthority,
   routeFleetStatuses: Record<string, RouteFleetStatus> | undefined,
 ): LineMapRuntimeState {
-  const routeSegments = { ...lineMap.routeSegments }
+  return { ...lineMap, routeSegments: clearNormalisedManualTrainRouteStates(lineMap.routeSegments, authority, routeFleetStatuses) }
+}
+
+// The same normalisation for the Line Map's own route overrides (Define Route →
+// Set shows there at once). Without it the override shows through once the
+// session clears the route, so the route still reads Set and its lamp stays WHITE.
+export function clearNormalisedManualTrainRouteStates(
+  currentRouteSegments: LineMapRuntimeState['routeSegments'],
+  authority: AllowedTrainMovementAuthority,
+  routeFleetStatuses: Record<string, RouteFleetStatus> | undefined,
+): LineMapRuntimeState['routeSegments'] {
+  const routeSegments = { ...currentRouteSegments }
 
   getDefinedSignalRoutesByLabels(authority.routeLabels)
     .filter((route) => routeFleetStatuses?.[route.routeLabel] !== 'Fleet')
@@ -236,7 +247,7 @@ function normaliseManualTrainRoutes(
       })
     })
 
-  return { ...lineMap, routeSegments }
+  return routeSegments
 }
 
 function getManualTrainRouteOverrideSegmentIds(authority: AllowedTrainMovementAuthority) {

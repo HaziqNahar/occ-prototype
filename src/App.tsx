@@ -80,6 +80,7 @@ import {
 import {
   applyManualTrainRouteStepState,
   clearManualTrainRouteSegmentOverrides,
+  clearNormalisedManualTrainRouteStates,
   createManualTrainRoutePlan,
 } from './screens/line-map/trainMovementState'
 import type { AllowedTrainMovementAuthority } from './screens/line-map/trainMovementState'
@@ -1865,6 +1866,13 @@ function MonitorCanvas({
 
     const setTrainAtRouteStep = (stepIndex: number) => {
       simulate((current) => applyManualTrainRouteStepState(current, trainId, authority, stepIndex))
+
+      // Launch step 13: R655_617 normalised on this map too (a Fleet route stays set).
+      if (stepIndex >= lastStepIndex && shouldHandoffLaunchToTimetable) {
+        setLineMapRouteSegmentOverrides((current) => (
+          clearNormalisedManualTrainRouteStates(current, authority, sessionRef.current.routeFleetStatuses)
+        ))
+      }
 
       if (stepIndex >= lastStepIndex && isActiveScenarioTargetTrain(sessionRef.current, trainId)) {
         void dispatch({

@@ -5,6 +5,9 @@ import { buildScenarioReport } from '../../src/scenarioReport'
 import { createInitialSession, restoreSession } from '../../src/sessionState'
 import { trainingScenarioDefinitions } from '../../src/training-scenarios/definitions'
 import { getCoachState, getStepHint } from '../../src/training-scenarios/hints'
+import { scoreTrainingScenario } from '../../src/training-scenarios/assessment'
+import type { TrainingScenarioRuntimeEvent } from '../../src/training-scenarios/types'
+import { applyTrainingScenarioRuntimeEvent } from '../../src/trainingScenarios'
 import { getTrainsAtStation } from '../../src/screens/line-map/stationTrains'
 import { areTrainingAidsOn } from '../../src/trainingAids'
 import type { OccSessionState, TrainingMode } from '../../src/types'
@@ -98,6 +101,40 @@ function loadDoorFault(trainingMode: TrainingMode) {
   assert.deepEqual(routeHint.target, { kind: 'train', trainId: '345' })
   assert.equal(dispatchHint.how[0], 'DISPATCH on the PGL station panel (Train 345 is there)')
   assert.deepEqual(dispatchHint.target, { command: 'DISPATCH', kind: 'stationButton', station: 'PGL' })
+}
+
+// Door Fault: after the route, Complete is refused until the train is released,
+// so the coach asks for the release (not a scored step) instead of "All steps done".
+{
+  const event = (patch: Record<string, string>) => ({ source: 'Monitor 02 Line Map', trainId: '345', ...patch }) as TrainingScenarioRuntimeEvent
+  let session = loadDoorFault('PRACTICE')
+
+  session = applyTrainingScenarioRuntimeEvent(session, event({ type: 'TRAIN_SELECTED' })).next
+  session = applyTrainingScenarioRuntimeEvent(session, event({ source: 'Monitor 01 Alarms', type: 'ALARM_ACKNOWLEDGED' })).next
+  session = applyTrainingScenarioRuntimeEvent(session, event({ commandLabel: 'Confirm Closed/Locked', summaryStatus: 'CLOSED/LOCKED', type: 'DOOR_COMMAND_CONFIRMED' })).next
+  session = applyTrainingScenarioRuntimeEvent(session, event({ routeLabel: 'Line Map route command', type: 'ROUTE_SET' })).next
+
+  const totalTasks = scoreTrainingScenario(session).totalTasks
+  let state = getCoachState(session)
+
+  assert.equal(session.scenarioTasks.setRoute, true)
+  assert.equal(session.scenarioTasks.dispatchTrain, false)
+  assert.equal(state.kind, 'step', 'not "All steps done" before the release')
+  assert.equal(state.kind === 'step' && state.hint.label, 'Release the train')
+  assert.deepEqual(state.kind === 'step' && state.hint.how, [
+    'DISPATCH on the PGL station panel (Train 345 is there)',
+    'or Right-click Train 345 → Open inspector... → Control page → Door Open/Close Request → Confirm Closed/Locked, then Authorize movement',
+  ])
+  assert.deepEqual(state.kind === 'step' && state.hint.monitors, ['LINE_MAP'])
+  assert.deepEqual(state.kind === 'step' && state.hint.target, { command: 'DISPATCH', kind: 'stationButton', station: 'PGL' })
+  assert.equal(state.kind === 'step' && state.totalSteps, totalTasks, 'no step is added')
+
+  // Released: the trainer completes the run, as before.
+  session = applyTrainingScenarioRuntimeEvent(session, event({ commandLabel: 'Authorize Movement', summaryStatus: 'AUTHORIZED', type: 'DOOR_COMMAND_CONFIRMED' })).next
+  state = getCoachState(session)
+  assert.equal(session.scenarioTasks.dispatchTrain, true)
+  assert.deepEqual(state.kind === 'step' && state.hint.how, ['The trainer completes the run on the console'])
+  assert.equal(scoreTrainingScenario(session).totalTasks, totalTasks)
 }
 
 // Station panel commands act only on the train at that station.

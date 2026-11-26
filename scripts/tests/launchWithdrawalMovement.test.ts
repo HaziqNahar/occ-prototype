@@ -10,13 +10,18 @@ import { applySessionCommand } from '../../src/session-commands/applySessionComm
 import type { SessionActor, SessionCommand } from '../../src/session-commands/types'
 import { createLineMapRuntimeState } from '../../src/screens/line-map/lineMapRuntimeState'
 import { getDefinedSignalRoutesByLabels } from '../../src/screens/line-map/routeDefinitions'
-import { getSignalRouteSetLabels } from '../../src/screens/line-map/signalRouteState'
+import { lowerSignals, upperSignals } from '../../src/screens/line-map/model'
+import type { LineMapSignalData } from '../../src/screens/line-map/model'
+import { getSignalRouteLampTone, getSignalRouteSetLabels } from '../../src/screens/line-map/signalRouteState'
+import { createSignalRouteSetOverrideSegments } from '../../src/screens/line-map/signalRouteCommands'
 import {
   PGC_TO_RT2_DEPOT_ROUTE_STEPS,
   RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS,
 } from '../../src/screens/line-map/trainMovementRoutes'
 import {
   applyManualTrainRouteStepState,
+  clearManualTrainRouteSegmentOverrides,
+  clearNormalisedManualTrainRouteStates,
   createManualTrainRoutePlan,
 } from '../../src/screens/line-map/trainMovementState'
 import { createInitialSession } from '../../src/sessionState'
@@ -261,6 +266,56 @@ const atPgcNb = PGC_TO_RT2_DEPOT_ROUTE_STEPS[0]
 
     assert.deepEqual(getSignalRouteSetLabels('S655', normalised.lineMap), [], 'a route set for no train is normalised too')
     assert.deepEqual(getSignalRouteSetLabels('S655', fleeted.lineMap), ['Route R655_617'])
+  }
+}
+
+// Launch step 13 as the Line Map shows it: Define Route → Set also writes the
+// map's own route overrides, under the session's state (App.tsx). Once the
+// train stops at SKG NB both are normalised, so R655_617 reads Not Set and the
+// S655 lamp is no longer WHITE. A fleeted route stays set.
+{
+  const s655 = [...upperSignals, ...lowerSignals].find((signal) => signal.label === 'S655') as LineMapSignalData
+  const atS655 = RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS[1]
+  const owner = { id: '306' }
+  const setOverrides = createSignalRouteSetOverrideSegments({}, s655, 'Route R655_617', owner)
+  const lineMap = routesSet('306', 'Route R655_617')
+  const rendered = (overrides: LineMapRuntimeState['routeSegments'], session: LineMapRuntimeState): LineMapRuntimeState => ({
+    ...session,
+    routeSegments: { ...overrides, ...session.routeSegments },
+  })
+  const plan = createManualTrainRoutePlan({
+    arrivalDestinations: { '306': arrival('SKG', 'SKGN') },
+    lineMap: rendered(setOverrides, lineMap),
+    routeControlModes: manualRouteModes,
+    trainId: '306',
+    trains: [train('306', { direction: 'right', service: 'NB', x: atS655.point.x, y: atS655.point.y })],
+  })
+
+  assert.equal(plan.allowed, true)
+  assert.deepEqual(getSignalRouteSetLabels('S655', rendered(setOverrides, lineMap)), ['Route R655_617'])
+  assert.equal(getSignalRouteLampTone(s655, rendered(setOverrides, lineMap)), 'white')
+
+  if (plan.allowed) {
+    const base = { lineMap, selectedTrainId: '', trains: [train('306')] }
+    // As at departure (App.tsx): the overrides of the rails the train runs on are cleared.
+    const departureOverrides = clearManualTrainRouteSegmentOverrides(setOverrides, plan.authority)
+    const arrived = applyManualTrainRouteStepState(base, '306', plan.authority, plan.lastStepIndex)
+
+    // The session alone is not enough: the map's override shows through.
+    assert.deepEqual(getSignalRouteSetLabels('S655', rendered(departureOverrides, arrived.lineMap)), ['Route R655_617'], 'the leftover override')
+
+    const arrivedOverrides = clearNormalisedManualTrainRouteStates(departureOverrides, plan.authority, undefined)
+    const shown = rendered(arrivedOverrides, arrived.lineMap)
+
+    assert.deepEqual(getSignalRouteSetLabels('S655', shown), [], 'step 13: R655_617 reads Not Set')
+    assert.equal(getSignalRouteLampTone(s655, shown), 'red', 'step 13: the S655 lamp is no longer WHITE')
+
+    const fleet = { 'Route R655_617': 'Fleet' as const }
+    const fleeted = applyManualTrainRouteStepState({ ...base, routeFleetStatuses: fleet }, '306', plan.authority, plan.lastStepIndex)
+    const fleetedShown = rendered(clearNormalisedManualTrainRouteStates(departureOverrides, plan.authority, fleet), fleeted.lineMap)
+
+    assert.deepEqual(getSignalRouteSetLabels('S655', fleetedShown), ['Route R655_617'], 'a fleeted route stays set')
+    assert.equal(getSignalRouteLampTone(s655, fleetedShown), 'white')
   }
 }
 

@@ -308,6 +308,21 @@ export function getStepHint(session: OccSessionState, task: TrainingScenarioTask
     case 'dispatchTrain':
       return dispatchStep()
     case 'completeScenario':
+      // Door Fault has no scored release step, but Complete is refused until
+      // the train is released (scenarioWorkflow.ts, getScenarioTaskBlocker).
+      if (session.activeScenario.id === 'door-fault' && !session.scenarioTasks.dispatchTrain) {
+        return {
+          ...base,
+          how: [
+            panelStation ? `DISPATCH on the ${panelStation} station panel (${trainLabel} is there)` : `DISPATCH on the station panel where ${trainLabel} is`,
+            `or Right-click ${trainLabel} → ${INSPECTOR} → Door Open/Close Request → Confirm Closed/Locked, then Authorize movement`,
+          ],
+          label: 'Release the train',
+          monitors: ['LINE_MAP'],
+          target: panelStation ? { command: 'DISPATCH', kind: 'stationButton', station: panelStation } : train,
+        }
+      }
+
       return { ...base, how: ['The trainer completes the run on the console'], monitors: [] }
   }
 
