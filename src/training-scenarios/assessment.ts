@@ -1,4 +1,5 @@
 import { hasCommsEvidence } from '../comms/commsCatalog'
+import { isWrongAction } from '../scenario'
 import { getTrainingScenarioDefinition } from './definitions'
 import type {
   TrainingScenarioScore,
@@ -15,7 +16,9 @@ export function scoreTrainingScenario(session: OccSessionState): TrainingScenari
   }))
   const totalWeight = definition.tasks.reduce((total, task) => total + task.weight, 0)
   const earnedWeight = taskResults.reduce((total, task) => total + (task.complete ? task.weight : 0), 0)
-  const penalty = rejectedActions * 5
+  // Every wrong action is counted (the Wrong figure), but only out-of-order
+  // scoring errors cost points: 5 each.
+  const penalty = getScoringErrorCount(session.evidenceLog) * 5
   const score = totalWeight === 0
     ? 0
     : Math.max(0, Math.min(100, Math.round((earnedWeight / totalWeight) * 100) - penalty))
@@ -50,16 +53,12 @@ export function isTrainingScenarioTaskComplete(
   session: OccSessionState,
   task: TrainingScenarioTaskDefinition,
 ) {
-  const definition = getTrainingScenarioDefinition(session.activeScenario.id)
-
   if (task.commsMessageIds?.length) {
     return task.commsMessageIds.every((messageId) => hasCommsEvidence(session.evidenceLog, messageId))
   }
 
-  if (definition.kind === 'TRAIN_LAUNCH') {
-    return Boolean(task.mappedTaskId && session.scenarioTasks[task.mappedTaskId])
-  }
-
+  // Train Launch / Withdrawal procedure steps (procedure.ts) are runtime-only:
+  // done once their own evidence row is logged.
   if (task.mappedTaskId && session.scenarioTasks[task.mappedTaskId]) {
     return true
   }
@@ -106,5 +105,10 @@ function hasScenarioEvidenceAction(
 }
 
 function getRejectedActionCount(evidenceLog: readonly ScenarioEvidence[]) {
-  return evidenceLog.filter((event) => event.result === 'rejected').length
+  return evidenceLog.filter(isWrongAction).length
+}
+
+// The trainee's out-of-order steps refused by the scenario workflow.
+function getScoringErrorCount(evidenceLog: readonly ScenarioEvidence[]) {
+  return evidenceLog.filter((evidence) => evidence.scoringError && isWrongAction(evidence)).length
 }

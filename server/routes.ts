@@ -3,6 +3,7 @@ import { AuthService } from './auth'
 import { createBackup, listBackups } from './backup'
 import type { OccDatabase } from './database'
 import { getRunDetail, getTraineeProgress, listRuns } from './history'
+import { toRunSummary } from '../src/history'
 import { createId, readJsonBody, RequestError, sendJson, setCorsHeaders } from './http'
 import { getTransportEvents, recordTransportEvent } from './realtime'
 import { SessionStore } from './sessionStore'
@@ -399,10 +400,34 @@ export function createRoutes(
     return false
   }
 
+  // Trainer notes on a saved run, also one stopped before Complete. Only the
+  // notes change: the score stays the server's.
+  async function handleRunNotes(request: IncomingMessage, response: ServerResponse, id: string, user: PublicUser) {
+    const trainer = requireTrainer(user)
+    const body = await readJsonBody(request)
+    const report = db.getReport(id)
+
+    if (!report) {
+      throw new RequestError('No such run.', 404)
+    }
+
+    const notes = typeof body.notes === 'string' ? body.notes.slice(0, 10_000) : ''
+    const sessionId = typeof report.summary.sessionId === 'string' ? report.summary.sessionId : id.split('#')[0]
+    const saved = db.saveReport({ id, notes, summary: report.summary }, sessionId)
+
+    db.logAction({ actor: toActor(trainer), detail: id, kind: 'report.notes', sessionId })
+    sendJson(response, 200, { run: toRunSummary(saved) })
+  }
+
   // Past runs and progress. Trainers see everyone; a trainee sees only their own.
-  function handleHistoryRoute(response: ServerResponse, method: string, url: URL, user: PublicUser) {
+  async function handleHistoryRoute(request: IncomingMessage, response: ServerResponse, method: string, url: URL, user: PublicUser) {
     const isTrainer = user.role === 'trainer'
     const traineeId = isTrainer ? url.searchParams.get('trainee') : user.id
+
+    if (method === 'POST' && url.pathname.startsWith('/api/history/') && url.pathname.endsWith('/notes')) {
+      await handleRunNotes(request, response, decodeURIComponent(url.pathname.slice('/api/history/'.length, -'/notes'.length)), user)
+      return true
+    }
 
     if (method !== 'GET') {
       return false
@@ -483,7 +508,7 @@ export function createRoutes(
         return
       }
 
-      if (user && handleHistoryRoute(response, method, url, user)) {
+      if (user && await handleHistoryRoute(request, response, method, url, user)) {
         return
       }
 

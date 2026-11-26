@@ -46,6 +46,7 @@ import {
 import type { TrainDoorCommand } from './components/train-control/trainCommandState'
 import usePopupDrag from './components/train-control/usePopupDrag'
 import Win98HtmlButton from './components/train-control/Win98HtmlButton'
+import WrongChoiceAlert from './components/train-control/WrongChoiceAlert'
 import {
   DEFAULT_LINE_MAP_PAN,
   LINE_VIEWPORT_PANS,
@@ -108,7 +109,9 @@ import AlarmsScreen from './screens/AlarmsScreen'
 import TimetableScreen from './screens/TimetableScreen'
 import { isManualDestinationSelection, isRt2DepotDestinationSelection } from './session-commands/lineMapCommands'
 import type { PublicUser } from './accounts'
-import type { SessionActor } from './session-commands/types'
+import type { SessionActor, SessionCommand } from './session-commands/types'
+import { getWrongChoiceAlert, getWrongChoiceMode, parseWrongChoiceReason } from './training-scenarios/wrongChoiceAlerts'
+import type { WrongChoiceAlert as WrongChoiceAlertLines } from './training-scenarios/wrongChoiceAlerts'
 import type { MonitorLaunchRequest, ScreenRegistration } from './sessionClient'
 import {
   getAlarmBannerRows,
@@ -122,9 +125,17 @@ import {
   getTrainingScenarioDefinition,
   isActiveTrainingScenarioTargetTrain,
 } from './trainingScenarios'
+import { isRecoveryScenarioKind, isTrainActionNeeded } from './training-scenarios/actionNeeded'
+import {
+  SCENARIO_SALOON_DOORS_OPEN_STATUS,
+  areScenarioTrainSaloonDoorsClosing,
+  areScenarioTrainSaloonDoorsOpen,
+  getTrainDisplaySpeedKph,
+} from './components/train-control/scenarioTrainDisplay'
 import LoginPage, { AccessNotice } from './screens/LoginPage'
 import SignInPage from './screens/SignInPage'
 import TrainingCoach from './components/TrainingCoach'
+import ScenarioMessagePrompt from './components/ScenarioMessagePrompt'
 import { useCommandFeedback } from './components/useCommandFeedback'
 import type { TrainingAid } from './trainingAids'
 import { exerciseApi } from './exerciseClient'
@@ -136,10 +147,13 @@ import type {
   LineMapRuntimeState,
   OccSessionState,
   RouteControlMode,
+  RouteFleetStatus,
   TrainCommand,
   TrainReadinessMode,
   TrainState,
 } from './types'
+
+const NO_ROUTE_FLEET_STATUSES: Readonly<Record<string, RouteFleetStatus>> = {}
 
 const IosModulesScreen = lazy(() => import('./screens/IosModulesScreen'))
 const ReportScreen = lazy(() => import('./screens/ReportScreen'))
@@ -373,6 +387,7 @@ function App() {
           simulate={simulate}
           subscribeMonitorLaunch={subscribeMonitorLaunch}
         />
+        <ScenarioMessagePrompt dispatch={monitorDispatch} session={session} />
         <TrainingCoach feedback={feedback} monitor="LINE_MAP" onAidUsed={recordAidUse} onDismissFeedback={clearFeedback} session={session} />
       </OperatorNameContext.Provider>
     )
@@ -650,6 +665,48 @@ type TrainControlSubDialog =
   | 'train-hold'
   | 'skip-stop'
 
+// The inspector's clock: how long the train has been moving (for its speed),
+// and the time while its scenario doors are about to close. It only ticks
+// while one of those can change.
+const TRAIN_INSPECTOR_TICK_MS = 500
+
+function useTrainInspectorClock(train: TrainState, scenarioTrain: boolean) {
+  const movementKey = train.isMoving ? train.id : ''
+  const [clock, setClock] = useState({ movementKey: '', movingSince: 0, nowMs: 0 })
+  const doorsClosing = scenarioTrain && areScenarioTrainSaloonDoorsClosing(train, clock.nowMs)
+  const ticking = Boolean(movementKey) || doorsClosing
+
+  useEffect(() => {
+    if (!ticking) {
+      return undefined
+    }
+
+    const tick = () => {
+      const nowMs = Date.now()
+
+      setClock((current) => (
+        current.movementKey === movementKey
+          ? { ...current, nowMs }
+          : { movementKey, movingSince: nowMs, nowMs }
+      ))
+    }
+    const timeoutId = window.setTimeout(tick, 0)
+    const intervalId = window.setInterval(tick, TRAIN_INSPECTOR_TICK_MS)
+
+    return () => {
+      window.clearTimeout(timeoutId)
+      window.clearInterval(intervalId)
+      // The next movement builds its speed up from the start again.
+      setClock((current) => ({ ...current, movementKey: '' }))
+    }
+  }, [movementKey, ticking])
+
+  return {
+    movingForMs: movementKey && clock.movementKey === movementKey ? clock.nowMs - clock.movingSince : 0,
+    nowMs: clock.nowMs,
+  }
+}
+
 function TrainInspectorPanel({
   arrivalTimeSelection,
   onClose,
@@ -660,11 +717,13 @@ function TrainInspectorPanel({
   onConfirmArrivalTime,
   onConfirmDepartureTime,
   onConfirmDoorCommand,
+  onConfirmPti,
   onConfirmTrainHold,
   onConfirmReadiness,
   onOpenDetails,
   onPageChange,
   page,
+  scenarioTrain,
   train,
 }: {
   arrivalTimeSelection?: TrainTimeSelection
@@ -673,14 +732,18 @@ function TrainInspectorPanel({
   onConfirmItamaAuthorisedPreparation: () => void
   onConfirmItamaNotAuthorised: () => void
   onConfirmItamaNotAuthorisedPreparation: () => void
-  onConfirmArrivalTime: (selection: TrainTimeSelection) => void
+  // Arrival, PTI and readiness return false for a refused wrong choice.
+  onConfirmArrivalTime: (selection: TrainTimeSelection) => boolean
   onConfirmDepartureTime: (selection: TrainTimeSelection) => TrainDepartureCommandResult
   onConfirmDoorCommand: (command: TrainDoorCommand) => void
+  onConfirmPti: (numbers: { scheduleNumber: string; trainNumber: string }) => boolean
   onConfirmTrainHold: (detail: string) => void
-  onConfirmReadiness: (command: string) => void
+  onConfirmReadiness: (command: string) => boolean
   onOpenDetails: () => void
   onPageChange: (page: InspectorPage) => void
   page: InspectorPage
+  // The Train Launch / Withdrawal scenario train: its saloon doors follow the procedure.
+  scenarioTrain: boolean
   train: TrainState
 }) {
   const popupDrag = usePopupDrag()
@@ -783,7 +846,11 @@ function TrainInspectorPanel({
     && isItamaNotAuthorisedPreparationConfirmed
   const doorFailureState = getTrainDoorFailureState(train)
   const doorFaultActive = getTrainDoorFaultDisplayValue(doorFailureState) === 'YES'
-  const doorSummaryStatus = getTrainDoorSummaryStatus(doorFailureState)
+  const { nowMs, movingForMs } = useTrainInspectorClock(train, scenarioTrain)
+  const scenarioDoorsOpen = scenarioTrain && !doorFaultActive && areScenarioTrainSaloonDoorsOpen(train, nowMs)
+  const doorSummaryStatus = scenarioDoorsOpen
+    ? SCENARIO_SALOON_DOORS_OPEN_STATUS
+    : getTrainDoorSummaryStatus(doorFailureState)
   const doorIsolationStatus = getTrainDoorIsolationStatus(doorFailureState)
 
   const recordStatus = (message: string) => setStatusMessage(message)
@@ -1047,8 +1114,13 @@ function TrainInspectorPanel({
     if (confirmationCommand.kind === 'readiness-command') {
       const confirmedReadinessMode = getTrainReadinessModeFromCommand(confirmationCommand.command)
 
-      onConfirmReadiness(confirmationCommand.command)
       setReadinessSelection(null)
+
+      if (!onConfirmReadiness(confirmationCommand.command)) {
+        setConfirmationCommand(null)
+        return
+      }
+
       setReadinessModeOverride({
         baseMode: baseReadinessMode,
         mode: confirmedReadinessMode,
@@ -1066,7 +1138,8 @@ function TrainInspectorPanel({
   const departurePlatform = `${nearestPlatform.code}${currentDirection === 'NB' ? 'S' : 'N'}`
   const trainHoldStatus = train.status === 'HOLD' ? 'REQUESTED' : 'RELEASED'
   const trainHoldValue = train.status === 'HOLD' ? 'APPLIED' : 'NOT APPLIED'
-  const trainSpeed = train.isMoving ? '10' : '0'
+  const trainSpeed = String(getTrainDisplaySpeedKph(train.isMoving, movingForMs))
+  const actionNeeded = isTrainActionNeeded(train, doorFaultActive)
   const computedDirection = currentDirection === 'NB' ? 'TO NORTH DIR' : 'TO SOUTH DIR'
   const trainInfoRows: Array<{
     disabled?: boolean
@@ -1080,7 +1153,7 @@ function TrainInspectorPanel({
     { label: 'Train Readiness Mode: Manual', value: 'NONE' },
     { label: 'Train Readiness Mode: Auto', value: readinessInfoValue },
     { label: 'Train ITAMA Status', tone: itamaStatus === 'NOT GRANTED' ? 'red' : 'green', value: itamaStatus },
-    { label: 'Action Needed (from operator for recovery)', tone: train.status === 'HOLD' || doorFaultActive ? 'red' : 'green', value: train.status === 'HOLD' || doorFaultActive ? 'YES' : 'NO' },
+    { label: 'Action Needed (from operator for recovery)', tone: actionNeeded ? 'red' : 'green', value: actionNeeded ? 'YES' : 'NO' },
     { label: 'Train Emergency Brake', value: train.status === 'HOLD' || doorFaultActive ? 'APPLIED' : 'NOT APPLIED' },
     { label: 'Status of train hold request', tone: train.status === 'HOLD' ? 'green' : 'blue', value: trainHoldStatus },
     { label: 'Train hold', value: trainHoldValue },
@@ -1373,11 +1446,12 @@ function TrainInspectorPanel({
           key={`${train.id}-${trainTimeDialogKind}`}
           kind={trainTimeDialogKind}
           onApply={(message, selection) => {
-            setStatusMessage(message)
-
-            if (selection.kind === 'arrival') {
-              onConfirmArrivalTime(selection)
+            if (selection.kind === 'arrival' && !onConfirmArrivalTime(selection)) {
+              return false
             }
+
+            setStatusMessage(message)
+            return true
           }}
           onConfirmDeparture={onConfirmDepartureTime}
           onClose={closeTrainControlDialog}
@@ -1388,7 +1462,14 @@ function TrainInspectorPanel({
       {activeTrainControlDialog === 'pti' ? (
         <PtiInitialisationDialog
           key={`${train.id}-pti`}
-          onApply={(message) => setStatusMessage(message)}
+          onApply={(message, numbers) => {
+            if (!onConfirmPti(numbers)) {
+              return false
+            }
+
+            setStatusMessage(message)
+            return true
+          }}
           onClose={closeTrainControlDialog}
           train={train}
         />
@@ -1468,15 +1549,14 @@ function MonitorCanvas({
   const [signalMenu, setSignalMenu] = useState<SignalMenuState | null>(null)
   const [trainMenu, setTrainMenu] = useState<{ trainId: string; x: number; y: number } | null>(null)
   const [commsChannel, setCommsChannel] = useState<CommsChannel | null>(null)
+  const [wrongChoiceAlert, setWrongChoiceAlert] = useState<WrongChoiceAlertLines | null>(null)
   const callLog = useMemo(() => getCommsLog(session.evidenceLog), [session.evidenceLog])
   const {
     lineMapRouteSegmentOverrides,
     routeControlModes,
-    routeFleetStatuses,
     setLineMapRouteSegmentOverrides,
     setManualMovementTrainIds,
     setRouteControlModes,
-    setRouteFleetStatuses,
     setTrainArrivalDestinations,
     setTrainItamaStatusOverrides,
     setTrainReadinessModeOverrides,
@@ -1584,7 +1664,6 @@ function MonitorCanvas({
   const defineRouteSetLabels = defineRouteSignal
     ? getSignalRouteSetLabels(defineRouteSignal.label, renderedLineMap)
     : []
-  const defineRouteSet = defineRouteSetLabels.length > 0
 
   const cancelPanAnimation = useCallback(() => {
     if (panAnimationRef.current !== null) {
@@ -1648,7 +1727,9 @@ function MonitorCanvas({
             [panelCode]: mode,
           }
     ))
-  }, [setRouteControlModes])
+    // The session records the command (Launch step 6, Withdrawal steps 6 and 8).
+    void dispatch({ mode, panelCode, type: 'SET_ROUTE_MODE' })
+  }, [dispatch, setRouteControlModes])
 
   const showItamaForTrain = (trainId: string) => {
     setInspectorPanel(null)
@@ -1700,12 +1781,39 @@ function MonitorCanvas({
     void dispatch({ step: 'not-authorised', trainId, type: 'ITAMA_CONFIRM' })
   }
 
+  // Readiness, PTI, Arrival Time and Route Set in Launch / Withdrawal: a wrong
+  // choice shows its alert at once (training-scenarios/wrongChoiceAlerts.ts).
+  // The server still decides and records it. Returns false when it is refused,
+  // so the screen shows nothing of it.
+  const dispatchCheckedChoice = (command: SessionCommand) => {
+    const alert = getWrongChoiceAlert(session, command)
+
+    if (alert) {
+      setWrongChoiceAlert(alert)
+    }
+
+    void dispatch(command).then((outcome) => {
+      const refusal = alert || outcome.accepted ? null : parseWrongChoiceReason(outcome.reason)
+
+      if (refusal) {
+        setWrongChoiceAlert(refusal)
+      }
+    })
+
+    return !alert || getWrongChoiceMode() === 'allow'
+  }
+
   const confirmInspectorReadiness = (trainId: string, command: string) => {
-    setTrainReadinessModeOverrides((current) => ({
-      ...current,
-      [trainId]: getTrainReadinessModeFromCommand(command),
-    }))
-    void dispatch({ command, trainId, type: 'TRAIN_READINESS' })
+    const applied = dispatchCheckedChoice({ command, trainId, type: 'TRAIN_READINESS' })
+
+    if (applied) {
+      setTrainReadinessModeOverrides((current) => ({
+        ...current,
+        [trainId]: getTrainReadinessModeFromCommand(command),
+      }))
+    }
+
+    return applied
   }
 
   const confirmInspectorDoorCommand = (trainId: string, command: TrainDoorCommand) => {
@@ -1847,9 +1955,12 @@ function MonitorCanvas({
 
     const routeOwner = getSignalRouteTargetTrainForSession(session) ?? { id: '' }
 
+    if (!dispatchCheckedChoice({ routeLabel, set: true, signalLabel: signal.label, type: 'SIGNAL_ROUTE' })) {
+      return
+    }
+
     // Shown at once on this map; the server's route state follows.
     setLineMapRouteSegmentOverrides((current) => createSignalRouteSetOverrideSegments(current, signal, routeLabel, routeOwner))
-    void dispatch({ routeLabel, set: true, signalLabel: signal.label, type: 'SIGNAL_ROUTE' })
   }
 
   const unsetRouteFromSignal = (signal: LineMapSignalData, routeLabel: string) => {
@@ -2102,20 +2213,21 @@ function MonitorCanvas({
             key={defineRouteSignal.label}
             onClose={() => setDefineRouteSignal(null)}
             onSetFleetStatus={(routeLabel, fleetStatus) => {
-              setRouteFleetStatuses((current) => ({
-                ...current,
-                [routeLabel]: fleetStatus,
-              }))
+              void dispatch({
+                fleet: fleetStatus === 'Fleet',
+                routeLabel,
+                signalLabel: defineRouteSignal.label,
+                type: 'SIGNAL_ROUTE_FLEET',
+              })
             }}
             onSet={(routeLabel) => setRouteFromSignal(defineRouteSignal, routeLabel)}
             onUnset={(routeLabel) => unsetRouteFromSignal(defineRouteSignal, routeLabel)}
             routeCommandLabels={getSignalRouteCommandLabels(defineRouteSignal.label)}
             routeFleetControlDisabledLabels={getSignalRouteFleetControlDisabledLabels(defineRouteSignal.label)}
-            routeFleetStatuses={routeFleetStatuses}
+            routeFleetStatuses={session.routeFleetStatuses ?? NO_ROUTE_FLEET_STATUSES}
             routeLabels={getSignalRouteLabels(defineRouteSignal)}
             routeSetLabels={defineRouteSetLabels}
             signalLabel={defineRouteSignal.label}
-            statusText={defineRouteSet ? 'Route set successful' : 'Route not set'}
           />
         )}
         {auxiliaryPanel && auxiliaryTrain && (
@@ -2156,6 +2268,17 @@ function MonitorCanvas({
           onConfirmArrivalTime={(selection) => {
             const manualArrivalDestination = toManualArrivalDestination(selection)
             const scenarioArrivalDestination = manualArrivalDestination ?? selection
+            const applied = dispatchCheckedChoice({
+              direction: getTrainMarkerDirectionForTimeSelection(scenarioArrivalDestination, inspectorTrain.direction),
+              platformSiding: scenarioArrivalDestination.platformSiding,
+              station: scenarioArrivalDestination.station,
+              trainId: inspectorTrain.id,
+              type: 'ARRIVAL_DESTINATION',
+            })
+
+            if (!applied) {
+              return false
+            }
 
             setTrainArrivalDestinations((current) => ({
               ...current,
@@ -2167,13 +2290,7 @@ function MonitorCanvas({
                 [inspectorTrain.id]: true,
               }))
             }
-            void dispatch({
-              direction: getTrainMarkerDirectionForTimeSelection(scenarioArrivalDestination, inspectorTrain.direction),
-              platformSiding: scenarioArrivalDestination.platformSiding,
-              station: scenarioArrivalDestination.station,
-              trainId: inspectorTrain.id,
-              type: 'ARRIVAL_DESTINATION',
-            })
+            return true
           }}
           onConfirmDepartureTime={(selection) => {
             const storedArrivalDestination = trainArrivalDestinations[inspectorTrain.id]
@@ -2223,14 +2340,22 @@ function MonitorCanvas({
             return animateTrainDepartureRoute(inspectorTrain.id, arrivalDestinationsForDeparture)
           }}
           onConfirmDoorCommand={(command) => confirmInspectorDoorCommand(inspectorTrain.id, command)}
+          onConfirmPti={({ scheduleNumber, trainNumber }) => (
+            dispatchCheckedChoice({ scheduleNumber, trainId: inspectorTrain.id, trainNumber, type: 'PTI_INITIALISATION' })
+          )}
           onConfirmTrainHold={(detail) => confirmInspectorTrainHold(inspectorTrain.id, detail)}
           onConfirmReadiness={(command) => confirmInspectorReadiness(inspectorTrain.id, command)}
           onOpenDetails={() => showItamaForTrain(inspectorTrain.id)}
           onPageChange={(page) => setInspectorPanel({ ...inspectorPanel, page })}
           page={inspectorPanel.page}
+          scenarioTrain={
+            isRecoveryScenarioKind(getTrainingScenarioDefinition(session.activeScenario.id).kind)
+            && session.activeScenario.targetTrainId === inspectorTrain.id
+          }
           train={inspectorTrain}
         />
       )}
+      {wrongChoiceAlert && <WrongChoiceAlert alert={wrongChoiceAlert} onClose={() => setWrongChoiceAlert(null)} />}
     </div>
   )
 }

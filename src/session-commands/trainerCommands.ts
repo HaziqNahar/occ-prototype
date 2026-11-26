@@ -6,7 +6,6 @@ import { createSummaryEvent, formatScenarioTime } from '../scenarioWorkflow'
 import { clearPreviousScenarioRun, createResetSessionState, updateSessionLifecycle } from '../sessionState'
 import {
   applyTrainingScenarioRuntimeEvent,
-  applyTrainingScenarioTrainSelection,
   completeTrainingScenarioDefinitionTask,
   createTrainingScenarioStartSession,
   findTrainingScenarioDefinition,
@@ -17,6 +16,8 @@ import {
   resetTrainingScenarioRuntime,
 } from '../trainingScenarios'
 import type { FaultLocation } from '../training-scenarios/faultLocation'
+import { applyScenarioStartFleetRoutes, clearRunFleetRoutes } from '../training-scenarios/fleetRoutes'
+import { bindScenarioTargetForRuntimeEvent } from '../training-scenarios/targetSelection'
 import type { TrainingScenarioKind } from '../training-scenarios/types'
 import type { MonitorAlarmRow, OccSessionState, TrainingMode } from '../types'
 import type { SessionCommandResult } from './types'
@@ -26,10 +27,12 @@ import type { SessionCommandResult } from './types'
 const CONSOLE = 'IOS Scenario Runtime'
 
 const accepted = (session: OccSessionState): SessionCommandResult => ({ accepted: true, session })
-const refused = (session: OccSessionState): SessionCommandResult => ({
+// A refused trainer command leaves the session as it was: the reason goes back
+// to the console that sent it, not into the notice the trainee's screens show.
+const refused = (current: OccSessionState, guarded: OccSessionState): SessionCommandResult => ({
   accepted: false,
-  reason: session.scenarioNotice.text,
-  session,
+  reason: guarded.scenarioNotice.text,
+  session: current,
 })
 
 export const TRAINING_MODES: readonly TrainingMode[] = ['PRACTICE', 'ASSESSMENT', 'PLAYER']
@@ -105,26 +108,28 @@ export function loadScenario(
   const definition = findTrainingScenarioDefinition(options.kind, options.incident)
   // A different timetable changes the train roster, so start from a clean session.
   const base = loaded.timetableName === timetableName
-    ? clearPreviousScenarioRun(loaded)
+    ? clearRunFleetRoutes(clearPreviousScenarioRun(loaded))
     : keepSessionPeople(
         createResetSessionState(options.trainingMode, Date.now(), (loaded.scenarioRevision ?? 0) + 1, timetableName),
         loaded,
       )
   // Each run puts the fault on a different train, station and bound.
-  const armed = createTrainingScenarioStartSession(
+  const armed = applyScenarioStartFleetRoutes(createTrainingScenarioStartSession(
     { ...base, trainingMode: options.trainingMode },
     definition.kind,
     definition.incident,
     { faultLocation: options.faultLocation ?? pickRandomFaultLocation(base) },
-  )
+  ), definition.kind)
 
   return accepted({ ...armed, activeScenario: { ...armed.activeScenario, duration: options.duration } })
 }
 
+// The trainer chooses the launch train for the trainee. Selecting it on the
+// Line Map stays the trainee's step, so this earns none of their points.
 export function assignLaunchTrain(current: OccSessionState, trainId: string): SessionCommandResult {
-  const result = applyTrainingScenarioTrainSelection(current, CONSOLE, trainId)
+  const result = bindScenarioTargetForRuntimeEvent(current, { source: CONSOLE, trainId, type: 'TRAIN_SELECTED' })
 
-  return result.allowed ? accepted(result.next) : refused(result.next)
+  return result.allowed ? accepted(result.next) : refused(current, result.next)
 }
 
 export function setScenarioState(current: OccSessionState, action: 'PAUSE' | 'RESUME' | 'COMPLETE'): SessionCommandResult {
@@ -146,18 +151,16 @@ export function setScenarioState(current: OccSessionState, action: 'PAUSE' | 'RE
     const openRequiredTasks = getTrainingScenarioCompletionBlockers(current)
 
     if (openRequiredTasks.length > 0) {
-      return refused({
-        ...current,
-        scenarioNotice: {
-          text: `Cannot complete yet. Open: ${openRequiredTasks.map((task) => task.label).join(', ')}.`,
-          tone: 'warning',
-        },
-      })
+      return {
+        accepted: false,
+        reason: `Cannot complete yet. Open: ${openRequiredTasks.map((task) => task.label).join(', ')}.`,
+        session: current,
+      }
     }
 
     const guard = applyTrainingScenarioRuntimeEvent(current, { source: CONSOLE, type: 'SCENARIO_REVIEWED' })
 
-    return guard.allowed ? accepted(prependConsoleEvent(guard.next, event)) : refused(guard.next)
+    return guard.allowed ? accepted(prependConsoleEvent(guard.next, event)) : refused(current, guard.next)
   }
 
   const noticeText = `${definition.title} ${action === 'PAUSE' ? 'paused' : 'resumed'} by the trainer.`
@@ -179,7 +182,7 @@ export function confirmTask(current: OccSessionState, taskId: string, label: str
   const guard = completeTrainingScenarioDefinitionTask(current, taskId, CONSOLE)
 
   if (!guard.allowed) {
-    return refused(guard.next)
+    return refused(current, guard.next)
   }
 
   const event = createConsoleEvent(`IOS scenario task confirmed: ${label}`, 'DONE', 'yellow', getActiveTrainingScenarioTargetTrainId(current))

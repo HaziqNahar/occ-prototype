@@ -6,13 +6,19 @@ import {
   createSignalRouteSetPatch,
   createTrainMovementRouteSegmentStates,
 } from '../screens/line-map/scadaRouteState'
-import { RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS } from '../screens/line-map/trainMovementRoutes'
+import {
+  PGC_TO_RT2_DEPOT_ROUTE_STEPS,
+  RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS,
+} from '../screens/line-map/trainMovementRoutes'
 import type { TrainRouteAnimationStep } from '../screens/line-map/trainMovementRoutes'
+import { clearTrainOwnedRoutePlaybackState } from '../screens/line-map/trainRoutePlaybackState'
+import { openScenarioTrainSaloonDoors } from '../components/train-control/scenarioTrainDisplay'
 import type {
   LineMapRouteSegmentState,
   LineMapRuntimeState,
   OccSessionState,
   TrainDirection,
+  TrainReadinessMode,
   TrainState,
 } from '../types'
 
@@ -79,6 +85,8 @@ export function upsertScenarioWorkflowTrain(
   updates: {
     direction: TrainDirection
     isMoving: boolean
+    // Left out: the train is put in Mainline Service.
+    readinessMode?: TrainReadinessMode
     service: string
     status: TrainState['status']
   },
@@ -97,7 +105,7 @@ export function upsertScenarioWorkflowTrain(
     isMoving: updates.isMoving,
     lineMapVisible: true,
     occupancySegmentId: step.segmentId,
-    readinessMode: 'MAINLINE_SERVICE',
+    readinessMode: updates.readinessMode ?? 'MAINLINE_SERVICE',
     service: updates.service,
     status: updates.status,
     timetablePlayback: existingTrain?.timetablePlayback ?? false,
@@ -153,6 +161,8 @@ export function revealTrainingScenarioTargetTrain(
 
 export function stageTrainLaunchScenarioAtSignal(current: OccSessionState, trainId: string) {
   const signalStep = RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS[1]
+  // Setting the launch route does not change the train's readiness (Launch step 4 does).
+  const readinessMode = current.trains.find((train) => train.id === trainId)?.readinessMode
 
   return {
     ...current,
@@ -165,10 +175,39 @@ export function stageTrainLaunchScenarioAtSignal(current: OccSessionState, train
       {
         direction: 'right',
         isMoving: false,
+        readinessMode,
         service: 'NB',
         status: 'WAIT',
       },
     ),
+  }
+}
+
+// Train Withdrawal step 1: the train has arrived at the PGC NB platform with its
+// doors open and has changed ends (it now faces south, towards the depot).
+export function stageTrainWithdrawalScenarioAtPlatform(current: OccSessionState, trainId: string): OccSessionState {
+  const platformStep = PGC_TO_RT2_DEPOT_ROUTE_STEPS[0]
+  const existingTrain = current.trains.find((train) => train.id === trainId)
+  const trains = upsertScenarioWorkflowTrain(
+    current.trains,
+    trainId,
+    platformStep,
+    {
+      direction: 'left',
+      isMoving: false,
+      readinessMode: existingTrain?.readinessMode,
+      service: 'SB',
+      status: 'WAIT',
+    },
+  ).map((train) => (
+    train.id === trainId ? openScenarioTrainSaloonDoors(train, platformStep.segmentId) : train
+  ))
+
+  return {
+    ...current,
+    // Rails the train held on its timetable trip are released.
+    lineMap: clearTrainOwnedRoutePlaybackState(normalizeLineMapRuntimeState(current.lineMap), trainId),
+    trains,
   }
 }
 

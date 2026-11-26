@@ -277,7 +277,8 @@ export function rejectScenarioAction(
     ...withScenarioNotice(current, text, 'warning'),
     evidenceLog: appendScenarioEvidence(
       current.evidenceLog,
-      createScenarioEvidence(source, 'Action rejected', 'rejected', text),
+      // An out-of-order step: a scoring error (assessment.ts).
+      { ...createScenarioEvidence(source, 'Action rejected', 'rejected', text), scoringError: true },
     ),
     eventRows: [event, ...current.eventRows].slice(0, 4),
   }

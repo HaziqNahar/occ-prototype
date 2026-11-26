@@ -2,7 +2,9 @@ import { useState } from 'react'
 import type { PublicUser } from '../accounts'
 import AppShell from '../components/AppShell'
 import { archiveOccReport } from '../backendClient'
+import { formatClock, formatDuration, toClockTime } from '../history'
 import { getEvidenceWhoLabel } from '../iosEvidenceTrail'
+import { isWrongAction } from '../scenario'
 import { getScenarioTaskPlaceTag } from '../iosScenarioRoles'
 import { getSessionId } from '../sessionCode'
 import { buildScenarioReport } from '../scenarioReport'
@@ -30,11 +32,7 @@ const modeLabels = {
   PRACTICE: 'Practice',
 }
 
-function formatSeconds(seconds: number) {
-  const whole = Math.max(0, Math.round(seconds))
-
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
-}
+const formatSeconds = (seconds: number) => formatDuration(Math.round(seconds))
 
 function targetSeconds(duration: string) {
   const [minutes, seconds] = duration.split(':').map(Number)
@@ -75,14 +73,15 @@ function ReportScreen({ onNavigate, onSignOut, session, user }: ReportScreenProp
     trainId ? `Train ${trainId}` : '',
   ].filter(Boolean).join(' · ')
 
-  // What to debrief: mistakes first, then what was missed or slow.
+  // What to debrief: mistakes first, then what was missed or slow. Only the
+  // trainee's refusals: the same ones the wrong-action count counts.
   const discuss: DiscussPoint[] = []
-  const refusals = new Set<string>()
+  const refusals = new Map<string, number>()
 
   scenarioReport.timeline
-    .filter((event) => event.result === 'rejected')
-    .forEach((event) => refusals.add(event.detail || event.title))
-  refusals.forEach((text) => discuss.push({ text: `Refused: ${text}`, tone: 'bad' }))
+    .filter(isWrongAction)
+    .forEach((event) => refusals.set(event.detail || event.title, (refusals.get(event.detail || event.title) ?? 0) + 1))
+  refusals.forEach((count, text) => discuss.push({ text: `Refused: ${text}${count > 1 ? ` (×${count})` : ''}`, tone: 'bad' }))
   score.taskResults
     .filter((task) => !task.complete && task.mappedTaskId !== 'completeScenario')
     .forEach((task) => discuss.push({
@@ -109,7 +108,7 @@ function ReportScreen({ onNavigate, onSignOut, session, user }: ReportScreenProp
     setArchive({ state: 'saving' })
     // The server scores the report from its own session; only the notes come from here.
     void archiveOccReport(getSessionId(session), trainerNotes)
-      .then(() => setArchive({ at: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), state: 'saved' }))
+      .then(() => setArchive({ at: formatClock(), state: 'saved' }))
       .catch((error: Error) => setArchive({ message: error.message, state: 'error' }))
   }
 
@@ -179,7 +178,7 @@ function ReportScreen({ onNavigate, onSignOut, session, user }: ReportScreenProp
             <div className="report-events" hidden={tab !== 'actions'} role="tabpanel">
               {actions.map((event) => (
                 <div className={`report-event ${event.result === 'rejected' ? 'is-rejected' : ''}`} key={event.id}>
-                  <span>{event.time}</span>
+                  <span>{toClockTime(event.time)}</span>
                   <strong>{getEvidenceWhoLabel(event)}</strong>
                   <p>{event.result === 'rejected' ? `Refused: ${event.detail || event.title}` : event.title}</p>
                 </div>
@@ -206,7 +205,7 @@ function ReportScreen({ onNavigate, onSignOut, session, user }: ReportScreenProp
               </button>
               {archive.state === 'saved' && <span className="report-saved" role="status">✓ Saved at {archive.at}</span>}
               {archive.state === 'error' && <span className="report-save-error" role="alert">{archive.message}</span>}
-              <span className="report-signoff">Signed off by <strong>{trainerName ?? '—'}</strong></span>
+              {archive.state === 'saved' && trainerName && <span className="report-signoff">Signed off by <strong>{trainerName}</strong></span>}
             </div>
           </section>
         </>

@@ -1,4 +1,4 @@
-import { platformData } from '../screens/line-map/model'
+import { lowerSignals, platformData, upperSignals } from '../screens/line-map/model'
 import type { CoachTarget } from '../training-scenarios/hints'
 import type { OccSessionState } from '../types'
 
@@ -25,6 +25,10 @@ export function getTargetWorldX(session: OccSessionState, target: CoachTarget) {
     return platformData.find((platform) => platform.code === target.station)?.x
   }
 
+  if (target.kind === 'signal') {
+    return [...upperSignals, ...lowerSignals].find((signal) => signal.label === target.signalLabel)?.x
+  }
+
   return undefined
 }
 
@@ -45,6 +49,10 @@ export function findTargetElement(session: OccSessionState, target: CoachTarget)
     }
     case 'timetableRow':
       return document.querySelector<HTMLElement>(`[data-testid^="timetable-row-${target.trainId}-"]`)
+    case 'signal':
+      return document.querySelector<HTMLElement>(`[data-signal-id="${target.signalLabel}"]`)
+    case 'scenarioMessage':
+      return document.querySelector<HTMLElement>('.scenario-message button')
     case 'calls': {
       const tab = document.getElementById('line-map-calls-tab')
 

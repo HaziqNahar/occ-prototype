@@ -146,20 +146,35 @@ try {
   assert.deepEqual(two.trainees.map((trainee) => trainee.id), ['bea.ong'])
   assert.equal((await beaStream.waitForSession(two.id))?.sessionId, two.id, 'Bea follows the reset exercise')
 
-  // The trainer moves Alex into Exercise 2; Alex leaves Exercise 1 and Alex's screens follow.
+  // One trainee per exercise: Alex cannot be moved or join into Bea's, and stays in Exercise 1.
   const alexStream = await openStream(alex)
 
   await alexStream.waitForSession(one.id)
+
+  const full = await api('/api/class/assign', trainer, { body: { sessionId: two.id, traineeId: testTrainee.id } })
+
+  assert.equal(full.body.accepted, false)
+  assert.equal(full.body.reason, 'Exercise 2 already has a trainee (Bea Ong). Remove them first.')
+  assert.equal((await api('/api/class/join', alex, { body: { code: two.code } })).body.accepted, false)
+  assert.equal((await api('/api/class/assign', trainer, { body: { sessionId: one.id, traineeId: 'bea.ong' } })).body.accepted, false)
+  ;[one, two] = await exercises()
+  assert.deepEqual(one.trainees.map((trainee) => trainee.id), ['alex.tan'])
+  assert.deepEqual(two.trainees.map((trainee) => trainee.id), ['bea.ong'])
+
+  // The one already in an exercise can join it again (a reload).
+  assert.equal((await api('/api/class/join', bea, { body: { code: two.code } })).body.accepted, true)
+
+  // Once Bea is removed, the trainer moves Alex into Exercise 2; Alex leaves Exercise 1 and Alex's screens follow.
+  assert.equal((await command(trainer, { traineeId: 'bea.ong', type: 'TRAINEE_LEAVE' }, two.id)).body.accepted, true)
   assert.equal((await api('/api/class/assign', trainer, { body: { sessionId: two.id, traineeId: testTrainee.id } })).body.accepted, true)
   ;[one, two] = await exercises()
   assert.deepEqual(one.trainees, [])
-  assert.deepEqual(two.trainees.map((trainee) => trainee.id).sort(), ['alex.tan', 'bea.ong'])
+  assert.deepEqual(two.trainees.map((trainee) => trainee.id), ['alex.tan'])
   assert.equal((await alexStream.waitForSession(two.id))?.sessionId, two.id)
 
   // Exercise 2 closes only once nobody is in it.
   assert.equal((await api(`/api/sessions/${encodeURIComponent(two.id)}`, trainer, { method: 'DELETE' })).status, 409)
   await api('/api/class/assign', trainer, { body: { sessionId: one.id, traineeId: testTrainee.id } })
-  await api('/api/class/assign', trainer, { body: { sessionId: one.id, traineeId: 'bea.ong' } })
   assert.equal((await alexStream.waitForSession(one.id))?.sessionId, one.id)
 
   // Both exercises survive a restart.

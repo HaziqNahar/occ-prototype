@@ -24,12 +24,12 @@ import { createTrainingScenarioStartSession } from '../../src/trainingScenarios'
   assert.deepEqual(rows.map((row) => row.complete), rows.map(() => false))
   assert.equal(rows.some((row) => row.owner === 'Station Manager'), false)
   assert.equal(rows.some((row) => row.owner === 'Engineer'), false)
-  assert.equal(rows.filter((row) => row.owner === 'Traffic Controller').length, 3)
-  assert.equal(rows.filter((row) => row.owner === 'Instructor').length, 1)
-  assert.equal(rows.filter((row) => row.completionSource === 'Live monitor').length, 3)
+  assert.equal(rows.filter((row) => row.owner === 'Traffic Controller').length, 13)
+  assert.equal(rows.filter((row) => row.owner === 'Instructor').length, 2)
+  assert.equal(rows.filter((row) => row.completionSource === 'Live monitor').length, 14)
   assert.equal(rows.filter((row) => row.completionSource === 'Instructor review').length, 1)
   assert.equal(rows.find((row) => row.id === 'review-launch-outcome')?.validationMode, 'instructor-review')
-  assert.match(rows.find((row) => row.id === 'set-launch-route')?.completionRule ?? '', /setRoute/)
+  assert.match(rows.find((row) => row.id === 'launch-set-r655')?.completionRule ?? '', /live OCC event/)
 }
 
 {
@@ -41,7 +41,7 @@ import { createTrainingScenarioStartSession } from '../../src/trainingScenarios'
     ],
   }
   const rows = getScenarioAssessmentRows(session)
-  const destinationRow = rows.find((row) => row.id === 'declare-depot-destination')
+  const destinationRow = rows.find((row) => row.id === 'withdrawal-issue-times')
 
   assert.equal(destinationRow?.evidenceCount, 1)
   assert.equal(destinationRow?.latestEvidence?.action, 'Set arrival time')

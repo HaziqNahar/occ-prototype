@@ -13,11 +13,15 @@ import {
   getTrainingScenarioDefinition,
   scoreTrainingScenario,
 } from './trainingScenarios'
+import { formatDuration } from './history'
+import { isWrongAction } from './scenario'
+import { getRunElapsedSeconds } from './sessionState'
 import type { OccSessionState } from './types'
 
 type ScenarioReportTimelineEntry = {
   // Who did it, when the server recorded a person.
   actor?: string
+  actorRole?: CategorisedScenarioEvidence['actorRole']
   categoryLabel: string
   detail: string
   id: string
@@ -36,18 +40,6 @@ function parseTime(value: string | undefined) {
   return Number.isFinite(time) ? time : undefined
 }
 
-function formatDuration(seconds: number) {
-  const safeSeconds = Math.max(0, Math.round(seconds))
-  const minutes = Math.floor(safeSeconds / 60)
-  const remainingSeconds = safeSeconds % 60
-
-  if (minutes <= 0) {
-    return `${remainingSeconds}s`
-  }
-
-  return `${minutes}m ${String(remainingSeconds).padStart(2, '0')}s`
-}
-
 function getScenarioDurationSeconds(session: OccSessionState) {
   const startedAt = parseTime(session.assessmentMetrics.startedAt)
     ?? parseTime(session.sessionMeta.startedAt)
@@ -61,7 +53,8 @@ function getScenarioDurationSeconds(session: OccSessionState) {
     return 0
   }
 
-  return Math.round((endedAt - startedAt) / 1000)
+  // Paused time is left out.
+  return Math.round(getRunElapsedSeconds(session.sessionMeta, endedAt, startedAt))
 }
 
 function buildEvidenceTimeline(evidenceLog: OccSessionState['evidenceLog']): ScenarioReportTimelineEntry[] {
@@ -70,6 +63,7 @@ function buildEvidenceTimeline(evidenceLog: OccSessionState['evidenceLog']): Sce
     .reverse()
     .map((evidence) => ({
       actor: evidence.actor,
+      actorRole: evidence.actorRole,
       categoryLabel: evidence.categoryLabel,
       detail: evidence.detail,
       id: evidence.id,
@@ -134,6 +128,8 @@ export function buildScenarioReport(session: OccSessionState) {
       onTimeTasks: session.assessmentMetrics.onTimeTasks,
       rejectedActions: scenarioScore.rejectedActions,
       rejectedEvidenceCount,
+      // The trainee's refused actions, oldest first: the run's wrong actions.
+      refusals: timeline.filter(isWrongAction).map((event) => event.detail || event.title),
       result: scenarioScore.result,
       scenarioId: session.activeScenario.id,
       scenarioKind: definition.kind,

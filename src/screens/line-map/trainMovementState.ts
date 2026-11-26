@@ -1,5 +1,7 @@
 import type { TrainTimeSelection } from '../../components/train-control/trainTimeOptions'
-import type { LineMapRuntimeState, RouteControlMode, TrainState } from '../../types'
+import type { LineMapRuntimeState, RouteControlMode, RouteFleetStatus, TrainState } from '../../types'
+import { getDefinedSignalRoutesByLabels } from './routeDefinitions'
+import { getSignalRouteCommandMarkerSegmentIds } from './scadaRouteState'
 import type { TimetablePlaybackPlan } from './timetablePlayback'
 import { upsertTimetablePlaybackTrain } from './timetablePlayback'
 import { getSignalRouteSegmentIds } from './lineMapRoutePaths'
@@ -43,6 +45,7 @@ export type ManualTrainRoutePlan = {
 
 type TrainMovementSessionState = {
   lineMap: LineMapRuntimeState
+  routeFleetStatuses?: Record<string, RouteFleetStatus>
   selectedTrainId: string
   trains: readonly TrainState[]
 }
@@ -131,15 +134,18 @@ export function applyManualTrainRouteStepState<T extends TrainMovementSessionSta
     y: currentStep.point.y,
   })
   const hasTrain = current.trains.some((train) => train.id === trainId)
+  const lineMap = updateTrainRouteStepState(
+    current.lineMap,
+    trainId,
+    authority.stateRouteSteps,
+    authority.getStateRouteStepIndex(boundedStepIndex),
+  )
 
   return {
     ...current,
-    lineMap: updateTrainRouteStepState(
-      current.lineMap,
-      trainId,
-      authority.stateRouteSteps,
-      authority.getStateRouteStepIndex(boundedStepIndex),
-    ),
+    lineMap: boundedStepIndex >= lastStepIndex
+      ? normaliseManualTrainRoutes(lineMap, authority, current.routeFleetStatuses)
+      : lineMap,
     selectedTrainId: trainId,
     trains: hasTrain
       ? current.trains.map((train) => (train.id === trainId ? updateManualTrain(train) : train))
@@ -211,6 +217,26 @@ function getManualTrainRouteCurrentStepIndex({
     ?? getTrainRouteStepIndexFromLineMap(lineMap, trainId, authority.movementRouteSteps)
     ?? fallbackStepIndex
     ?? getClosestTrainRoutePointIndex(train, routePoints)
+}
+
+// The train has arrived: the routes it ran on are normalised (Launch step 13,
+// "route from S655 to S617 normalised"). A route the trainee left Fleet stays set.
+function normaliseManualTrainRoutes(
+  lineMap: LineMapRuntimeState,
+  authority: AllowedTrainMovementAuthority,
+  routeFleetStatuses: Record<string, RouteFleetStatus> | undefined,
+): LineMapRuntimeState {
+  const routeSegments = { ...lineMap.routeSegments }
+
+  getDefinedSignalRoutesByLabels(authority.routeLabels)
+    .filter((route) => routeFleetStatuses?.[route.routeLabel] !== 'Fleet')
+    .forEach((route) => {
+      getSignalRouteCommandMarkerSegmentIds(route).forEach((segmentId) => {
+        clearLineMapRouteSegmentState(routeSegments, segmentId)
+      })
+    })
+
+  return { ...lineMap, routeSegments }
 }
 
 function getManualTrainRouteOverrideSegmentIds(authority: AllowedTrainMovementAuthority) {

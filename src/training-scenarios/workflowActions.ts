@@ -1,22 +1,12 @@
 import { prependAlarmRows } from '../alarmAcknowledgement'
 import { createMonitorEvent, createSummaryEvent } from '../scenarioWorkflow'
-import {
-  RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS,
-  TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS,
-} from '../screens/line-map/trainMovementRoutes'
 import type { OccSessionState } from '../types'
 import { isTrainingScenarioTaskComplete } from './assessment'
 import {
   getTrainingScenarioDefinition,
   trainingScenarioWorkflowDefinitions,
 } from './definitions'
-import {
-  applyScenarioSignalRouteSet,
-  applyScenarioTrainRouteStep,
-  stageTrainLaunchScenarioAtSignal,
-  upsertScenarioDoorFaultTrain,
-  upsertScenarioWorkflowTrain,
-} from './runtimeState'
+import { upsertScenarioDoorFaultTrain } from './runtimeState'
 import {
   completeTrainingScenarioDefinitionTask,
   completeTrainingScenarioTask,
@@ -36,38 +26,6 @@ export function applyTrainingScenarioWorkflowAction(
 
   if (definition.kind !== workflow.kind || definition.id === 'idle') {
     const message = `${workflow.message} is not available for ${definition.title}.`
-
-    return {
-      allowed: false,
-      message,
-      next: {
-        ...current,
-        scenarioNotice: {
-          text: message,
-          tone: 'warning' as const,
-        },
-      },
-    }
-  }
-
-  if (definition.kind === 'TRAIN_LAUNCH' && !current.activeScenario.targetTrainId) {
-    const message = 'Select an eligible SKG-origin launch train before continuing.'
-
-    return {
-      allowed: false,
-      message,
-      next: {
-        ...current,
-        scenarioNotice: {
-          text: message,
-          tone: 'warning' as const,
-        },
-      },
-    }
-  }
-
-  if (definition.kind === 'TRAIN_WITHDRAWAL' && !current.activeScenario.targetTrainId) {
-    const message = 'Select a live timetable train to withdraw before continuing.'
 
     return {
       allowed: false,
@@ -167,127 +125,6 @@ function applyTrainingScenarioWorkflowLineMapAction(
   const trainId = getActiveTrainingScenarioTargetTrainId(current)
 
   switch (workflow.lineMapAction) {
-    case 'PREPARE_LAUNCH_ROUTE':
-      return stageTrainLaunchScenarioAtSignal(current, trainId)
-
-    case 'DISPATCH_LAUNCH': {
-      const lineMapWithRoute = applyScenarioSignalRouteSet(current.lineMap, 'Route R655_617', trainId)
-      const launchSignalStepIndex = 1
-      const lineMap = applyScenarioTrainRouteStep(
-        lineMapWithRoute,
-        trainId,
-        RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS,
-        launchSignalStepIndex,
-      )
-
-      return {
-        ...current,
-        lineMap,
-        selectedTrainId: trainId,
-        trains: upsertScenarioWorkflowTrain(
-          current.trains,
-          trainId,
-          RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS[launchSignalStepIndex],
-          {
-            direction: 'right',
-            isMoving: true,
-            service: 'NB',
-            status: 'RUN',
-          },
-        ),
-      }
-    }
-
-    case 'VERIFY_LAUNCH_MAINLINE': {
-      const finalStepIndex = RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS.length - 1
-      const lineMapWithRoute = applyScenarioSignalRouteSet(current.lineMap, 'Route R655_617', trainId)
-      const lineMap = applyScenarioTrainRouteStep(
-        lineMapWithRoute,
-        trainId,
-        RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS,
-        finalStepIndex,
-      )
-
-      return {
-        ...current,
-        lineMap,
-        selectedTrainId: trainId,
-        trains: upsertScenarioWorkflowTrain(
-          current.trains,
-          trainId,
-          RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS[finalStepIndex],
-          {
-            direction: 'right',
-            isMoving: true,
-            service: 'NB',
-            status: 'RUN',
-          },
-        ),
-      }
-    }
-
-    case 'DECLARE_WITHDRAWAL_DESTINATION':
-      return {
-        ...current,
-        lineMap: applyScenarioSignalRouteSet(current.lineMap, 'Route R608_803', trainId),
-        selectedTrainId: trainId,
-      }
-
-    case 'TRIGGER_WITHDRAWAL_MOVEMENT': {
-      const lineMapWithRoute = applyScenarioSignalRouteSet(current.lineMap, 'Route R608_803', trainId)
-      const lineMap = applyScenarioTrainRouteStep(
-        lineMapWithRoute,
-        trainId,
-        TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS,
-        0,
-      )
-
-      return {
-        ...current,
-        lineMap,
-        selectedTrainId: trainId,
-        trains: upsertScenarioWorkflowTrain(
-          current.trains,
-          trainId,
-          TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS[0],
-          {
-            direction: 'left',
-            isMoving: true,
-            service: 'SB',
-            status: 'RUN',
-          },
-        ),
-      }
-    }
-
-    case 'VERIFY_WITHDRAWAL_ENDPOINT': {
-      const finalStepIndex = TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS.length - 1
-      const lineMapWithRoute = applyScenarioSignalRouteSet(current.lineMap, 'Route R608_803', trainId)
-      const lineMap = applyScenarioTrainRouteStep(
-        lineMapWithRoute,
-        trainId,
-        TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS,
-        finalStepIndex,
-      )
-
-      return {
-        ...current,
-        lineMap,
-        selectedTrainId: trainId,
-        trains: upsertScenarioWorkflowTrain(
-          current.trains,
-          trainId,
-          TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS[finalStepIndex],
-          {
-            direction: 'left',
-            isMoving: false,
-            service: 'SB',
-            status: 'WAIT',
-          },
-        ),
-      }
-    }
-
     case 'INJECT_DOOR_FAULT':
       return {
         ...current,

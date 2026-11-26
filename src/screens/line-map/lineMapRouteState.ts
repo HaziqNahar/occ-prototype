@@ -139,6 +139,8 @@ export function getSignalStationCode(signal: LineMapSignalData) {
 export function getSignalEquipmentLabel(signal: LineMapSignalData) {
   const equipmentOverrides: Record<string, string> = {
     S608: 'SIG/SKG/S03/SIGN0608',
+    S613: 'SIG/SKG/N03/SIGN0613',
+    S655: 'SIG/SKG/RT1/SIGN0655',
     S700: 'SIG/PGL/S02/SIGN0700',
     S1104: 'SIG/PGC/N01/SIGN1104',
   }

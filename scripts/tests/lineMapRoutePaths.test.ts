@@ -9,11 +9,9 @@ import {
 import { resolveTimetableRailPath } from '../../src/screens/line-map/timetablePathResolver'
 import { isTimetableIneligibleGuideRailId } from '../../src/screens/line-map/timetableRouteStateCleanup'
 import {
-  PGC_TO_S608_HOLD_UPPER_ROUTE_STEPS,
+  PGC_TO_RT2_DEPOT_ROUTE_STEPS,
   RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS,
-  S1104_TO_S608_HOLD_ROUTE_STEPS,
   SKG_TIMETABLE_LAUNCH_PLATFORM_STEP_INDEX,
-  TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS,
 } from '../../src/screens/line-map/trainMovementRoutes'
 import {
   S655_R655_617_REAL_ROUTE_SEGMENT_IDS,
@@ -25,36 +23,30 @@ assert.equal(
   LINE_MAP_ROUTE_PATH_DEFINITIONS.length,
 )
 
+// Train Withdrawal: one manual path from PGC NB to the RT2 depot. The trainee
+// sets R1104_704 and R608_803; R704_700 and R700_608 count as fleeted.
 {
   const path = getManualLineMapRoutePath('312', 'RT2_DEPOT')
 
-  assert.equal(path?.id, 'manual-s608-to-rt2-depot')
+  assert.equal(path?.id, 'manual-pgc-nb-to-rt2-depot')
+  assert.strictEqual(path?.movementRouteSteps, PGC_TO_RT2_DEPOT_ROUTE_STEPS)
+  assert.equal(path?.movementRouteSteps[0].segmentId, 'rail-1109', 'starts at the PGC NB platform')
+  assert.equal(path?.movementRouteSteps.at(-1)?.segmentId, 'rail-652', 'ends in the RT2 depot')
+  assert.deepEqual(path?.routeLabels, ['Route R1104_704', 'Route R704_700', 'Route R700_608', 'Route R608_803'])
+  assert.deepEqual(path?.fleetedRouteLabels, ['Route R704_700', 'Route R700_608'])
+  assert.equal(path?.requiresTrainOnPath, true)
   assert.deepEqual(
-    path?.movementRouteSteps.map((step) => step.segmentId),
-    TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS.map((step) => step.segmentId),
-  )
-  assert.strictEqual(path?.movementRouteSteps, TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS)
-  assert.equal(path?.requiresStartAtFirstStep, true)
-}
-
-{
-  const path = getManualLineMapRoutePath('347', 'SKG')
-
-  assert.equal(path?.id, 'manual-upper-mainline-to-s608-hold')
-  assert.deepEqual(
-    path?.movementRouteSteps.map((step) => step.segmentId),
-    PGC_TO_S608_HOLD_UPPER_ROUTE_STEPS.map((step) => step.segmentId),
+    path?.stateRouteSteps.map((step) => step.segmentId),
+    PGC_TO_RT2_DEPOT_ROUTE_STEPS.map((step) => step.segmentId),
   )
 }
 
-{
-  const path = MANUAL_LINE_MAP_ROUTE_PATH_DEFINITIONS.find((candidate) => candidate.id === 'manual-lower-mainline-to-s608-hold')
-
-  assert.deepEqual(
-    path?.movementRouteSteps.map((step) => step.segmentId),
-    S1104_TO_S608_HOLD_ROUTE_STEPS.map((step) => step.segmentId),
-  )
-}
+// The old SKG / SKGS hold paths are gone: no scenario uses them.
+assert.equal(getManualLineMapRoutePath('347', 'SKG'), undefined)
+assert.deepEqual(MANUAL_LINE_MAP_ROUTE_PATH_DEFINITIONS.map((path) => path.id), [
+  'manual-pgc-nb-to-rt2-depot',
+  'manual-rt1-launch-to-skg-northbound',
+])
 
 assert.equal(getManualLineMapRoutePath('999', 'ANY'), undefined)
 assert.equal(getManualLineMapRoutePath('314', 'ANY'), undefined)

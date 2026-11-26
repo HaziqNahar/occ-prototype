@@ -292,7 +292,8 @@ test.describe('OCC monitor regressions', () => {
     const ackAlarmTask = async () => (await getSession(page)).scenarioTasks.ackAlarm
 
     await page.goto('/screen/alarms')
-    await page.locator('.alarm-dom-row--data', { hasText: 'IOS scenario armed' }).first().click()
+    await expect(page.locator('.alarm-dom-row--data', { hasText: 'IOS scenario armed' })).toHaveCount(0)
+    await page.locator('.alarm-dom-row--data', { hasText: 'Signal S655: Signal Lamp Filament Status' }).first().click()
     await page.getByRole('button', { name: 'Ack. selection' }).click()
     await expect(page.locator('.alarm-dom-status')).toContainText('Acknowledged selected alarm')
     await page.waitForTimeout(500)

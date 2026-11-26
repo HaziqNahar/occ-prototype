@@ -1,4 +1,5 @@
 import { apiRequest } from './authClient'
+import { formatDateTime } from './history'
 import type { RunDetail, RunSummary, TraineeProgress } from './history'
 
 // Past runs and trainee progress (docs/production-plan.md, phase 6). A trainee
@@ -8,13 +9,16 @@ export const historyApi = {
     `/api/progress${traineeId ? `?trainee=${encodeURIComponent(traineeId)}` : ''}`,
   ),
   run: (id: string) => apiRequest<{ run: RunDetail }>(`/api/history/${encodeURIComponent(id)}`),
+  // Trainer notes on a saved run, also one that was stopped before Complete.
+  saveNotes: (id: string, notes: string) => apiRequest<{ run: RunSummary }>(`/api/history/${encodeURIComponent(id)}/notes`, { body: { notes } }),
   runs: (traineeId?: string) => apiRequest<{ runs: RunSummary[] }>(
     `/api/history${traineeId ? `?trainee=${encodeURIComponent(traineeId)}` : ''}`,
   ),
 }
 
+// DD/MM/YYYY HH:MM, as on the console and the report.
 export function formatRunTime(value: string | undefined) {
-  return value ? new Date(value).toLocaleString([], { day: '2-digit', hour: '2-digit', minute: '2-digit', month: 'short', year: 'numeric' }) : '—'
+  return formatDateTime(value)
 }
 
 export function formatResult(result: string) {

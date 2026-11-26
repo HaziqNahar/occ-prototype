@@ -23,6 +23,7 @@ import {
   normalizeTimetableClockState,
 } from './timetableClockState'
 import { createScenarioEvidence, scenarioTaskList } from './scenario'
+import { keepFleetedRoutesSet } from './training-scenarios/fleetRoutes'
 import type {
   AlarmSummaryRow,
   AssessmentTaskMetric,
@@ -515,6 +516,55 @@ function normalizeAssessmentMetrics(metrics: Partial<OccAssessmentMetrics> | und
   }
 }
 
+// Paused time ends when the run leaves PAUSED by any route (resume, a trainee
+// action that restarts the run, or completion).
+function getPauseMeta(currentMeta: OccSessionMeta, lifecycle: SessionLifecycle, now: string) {
+  if (lifecycle === 'CREATED') {
+    return { pausedAt: undefined, pausedSeconds: undefined }
+  }
+
+  if (lifecycle === 'PAUSED') {
+    return { pausedAt: currentMeta.pausedAt ?? now, pausedSeconds: currentMeta.pausedSeconds }
+  }
+
+  if (!currentMeta.pausedAt) {
+    return { pausedAt: undefined, pausedSeconds: currentMeta.pausedSeconds }
+  }
+
+  return {
+    pausedAt: undefined,
+    pausedSeconds: (currentMeta.pausedSeconds ?? 0) + getOpenPauseMs(currentMeta, Date.parse(now)) / 1000,
+  }
+}
+
+function getOpenPauseMs(meta: Pick<OccSessionMeta, 'pausedAt'>, atMs: number) {
+  const pausedAtMs = meta.pausedAt ? Date.parse(meta.pausedAt) : Number.NaN
+
+  return Number.isFinite(pausedAtMs) ? Math.max(0, atMs - pausedAtMs) : 0
+}
+
+// Time the run has spent paused up to atMs (epoch ms).
+export function getRunPausedMs(meta: Pick<OccSessionMeta, 'pausedAt' | 'pausedSeconds'> | undefined, atMs: number) {
+  if (!meta) {
+    return 0
+  }
+
+  return Math.max(0, (meta.pausedSeconds ?? 0) * 1000) + getOpenPauseMs(meta, atMs)
+}
+
+// Run time from startedAt to atMs, leaving paused time out.
+export function getRunElapsedSeconds(
+  meta: Pick<OccSessionMeta, 'pausedAt' | 'pausedSeconds' | 'startedAt'> | undefined,
+  atMs: number,
+  startedAtMs = meta?.startedAt ? Date.parse(meta.startedAt) : Number.NaN,
+) {
+  if (!Number.isFinite(startedAtMs) || !Number.isFinite(atMs)) {
+    return 0
+  }
+
+  return Math.max(0, (atMs - startedAtMs - getRunPausedMs(meta, atMs)) / 1000)
+}
+
 export function updateSessionLifecycle(sessionMeta: OccSessionMeta | undefined, lifecycle: SessionLifecycle): OccSessionMeta {
   const currentMeta = sessionMeta ?? createSessionMeta(lifecycle)
   const now = new Date().toISOString()
@@ -525,6 +575,7 @@ export function updateSessionLifecycle(sessionMeta: OccSessionMeta | undefined, 
       ? undefined
       : lifecycle === 'COMPLETE' ? currentMeta.completedAt ?? now : currentMeta.completedAt,
     lifecycle,
+    ...getPauseMeta(currentMeta, lifecycle, now),
     startedAt: lifecycle === 'CREATED'
       ? undefined
       : lifecycle === 'RUNNING' || lifecycle === 'COMPLETE'
@@ -559,6 +610,11 @@ function createInitialTrainStates(timetableName: NelTimetableName = DEFAULT_NEL_
       trainNumber: item.trainNumber,
     }
   })
+}
+
+// A train as the timetable's roster starts it.
+export function getBaselineTrainState(timetableName: NelTimetableName, trainId: string) {
+  return createInitialTrainStates(timetableName).find((train) => train.id === trainId)
 }
 
 // A new run on the same timetable starts clean: the previous run's train goes
@@ -616,6 +672,7 @@ export function createInitialSession(
     scenarioRevision: 0,
     scenarioStep: 0,
     scenarioTasks: initialScenarioTasks,
+    routeFleetStatuses: {},
     selectedTrainId: '317',
     timetableClock: DEFAULT_TIMETABLE_CLOCK_STATE,
     timetableName,
@@ -824,8 +881,9 @@ export function restoreSession(parsed: Partial<OccSessionState>): OccSessionStat
   try {
     const timetableName = normalizeNelTimetableName(parsed.timetableName)
     const storedTrains = mergeStoredTrains(parsed.trains, parsed.lineMap?.layoutVersion === LINE_MAP_LAYOUT_VERSION, timetableName)
+    const storedLineMap = normalizeLineMapRuntimeState(parsed.lineMap)
     const lineMap = clearTimetableGuideRouteState(
-      clearStartupSignalRouteState(normalizeLineMapRuntimeState(parsed.lineMap)),
+      keepFleetedRoutesSet(storedLineMap, clearStartupSignalRouteState(storedLineMap), parsed.routeFleetStatuses),
       getTimetablePlaybackTrainIdSet(storedTrains),
     )
 
@@ -847,6 +905,7 @@ export function restoreSession(parsed: Partial<OccSessionState>): OccSessionStat
       scenarioRevision: parsed.scenarioRevision ?? 0,
       scenarioStep: parsed.scenarioStep ?? 0,
       scenarioTasks: { ...initialScenarioTasks, ...parsed.scenarioTasks },
+      routeFleetStatuses: parsed.routeFleetStatuses ?? {},
       lineMap,
       timetableClock: normalizeTimetableClockState(parsed.timetableClock),
       timetableName,

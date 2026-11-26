@@ -3,6 +3,7 @@ import { getIsoNow } from './http'
 import { RealtimeHub, recordTransportEvent } from './realtime'
 import { addBackgroundAlarm, getNextBackgroundAlarmDelayMs } from '../src/backgroundAlarms'
 import type { SessionSnapshotMessage, SessionUpdateMessage } from '../src/session-commands/protocol'
+import { getRunId } from '../src/history'
 import { buildScenarioReport } from '../src/scenarioReport'
 import { applySessionCommand } from '../src/session-commands/applySessionCommand'
 import { checkRunGuard, endsRunUnfinished, isRunActive } from '../src/session-commands/runGuards'
@@ -437,7 +438,7 @@ export class SessionStore {
   }
 
   reportId(managed: ManagedSession) {
-    return `${managed.id}#${managed.session.sessionMeta.startedAt ?? 'not-started'}`
+    return getRunId(managed.id, managed.session.sessionMeta.startedAt)
   }
 
   buildReportSummary(managed: ManagedSession): Record<string, unknown> {

@@ -19,16 +19,16 @@ function PtiInitialisationDialog({
   onClose,
   train,
 }: {
-  onApply: (message: string) => void
+  // Returns false when the numbers were refused as a wrong input (its alert shows).
+  onApply: (message: string, numbers: { scheduleNumber: string; trainNumber: string }) => boolean | void
   onClose: () => void
   train: TrainState
 }) {
   const popupDrag = usePopupDrag()
-  const trainRef = `EMU/${train.id.padStart(3, '0')}/TRN/XXXXXXXX`
-  const [status, setStatus] = useState('')
+  const [carNumberDigits, setCarNumberDigits] = useState(['0', '0', '0'])
   const [trainNumberDigits, setTrainNumberDigits] = useState(() => splitDigits(train.trainNumber ?? train.id.padStart(3, '0'), 3))
   const [scheduleNumberDigits, setScheduleNumberDigits] = useState(() => splitDigits(train.scheduleNumber ?? '0000', 4))
-  const [destinationNumberDigits, setDestinationNumberDigits] = useState(() => splitDigits(train.id.padStart(3, '0'), 3))
+  const [destinationNumberDigits, setDestinationNumberDigits] = useState(['0', '0', '0'])
 
   const updateDigit =
     (setter: Dispatch<SetStateAction<string[]>>, index: number) =>
@@ -79,7 +79,11 @@ function PtiInitialisationDialog({
     const destinationNumber = destinationNumberDigits.join('')
     const nextStatus = `PTI initialisation ${trainNumber} - ${scheduleNumber} - ${destinationNumber}\nCommand successful`
 
-    onApply(nextStatus)
+    // A refused wrong input: no "Command successful", and this dialog stays as it was.
+    if (onApply(nextStatus, { scheduleNumber, trainNumber }) === false) {
+      return
+    }
+
     onClose()
   }
 
@@ -90,8 +94,9 @@ function PtiInitialisationDialog({
       onPointerDown={(event) => event.stopPropagation()}
       style={popupDrag.style}
     >
+      {/* Title as on the client's dialog for the launch train at RT1 (Launch step 5). */}
       <div className="arrival-time-dialog__title pti-dialog__title" {...popupDrag.titleBarProps}>
-        SIG PTI Initialisation for Train : {trainRef}
+        Train identification on Fixed Block Fixed Block 207
       </div>
       <div className="arrival-time-dialog__body pti-dialog__body">
         <fieldset className="arrival-time-dialog__fieldset pti-dialog__fieldset">
@@ -102,7 +107,7 @@ function PtiInitialisationDialog({
             <span>Destination number</span>
           </div>
           <div className="pti-dialog__values">
-            <div className="pti-dialog__car-number">41</div>
+            {renderDigitGroup(carNumberDigits, setCarNumberDigits, 'Car number')}
             <span className="pti-dialog__separator">-</span>
             {renderDigitGroup(trainNumberDigits, setTrainNumberDigits, 'Train number')}
             <span className="pti-dialog__separator">-</span>
@@ -112,13 +117,8 @@ function PtiInitialisationDialog({
           </div>
         </fieldset>
 
-        <fieldset className="arrival-time-dialog__fieldset arrival-time-dialog__fieldset--status pti-dialog__status-fieldset">
-          <legend>Status</legend>
-          <output>{status}</output>
-        </fieldset>
-
         <div className="arrival-time-dialog__actions pti-dialog__actions">
-          <Win98HtmlButton onClick={() => setStatus('Help selected')}>Help</Win98HtmlButton>
+          <Win98HtmlButton>Help</Win98HtmlButton>
           <span />
           <Win98HtmlButton onClick={applyPtiInitialisation}>Apply</Win98HtmlButton>
           <Win98HtmlButton onClick={onClose}>Close</Win98HtmlButton>

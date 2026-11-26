@@ -116,18 +116,27 @@ trainingScenarioDefinitions
   }
 }
 
-// Scheduled withdrawal keeps the trainer's own steps (July version).
+// Scheduled withdrawal: one step per step of the client's procedure document.
 {
   const definition = findTrainingScenarioDefinition('TRAIN_WITHDRAWAL')
 
   assert.deepEqual(definition.tasks.map((task) => task.label), [
-    'Select train to withdraw',
-    'Set route to last station hold path',
-    'Declare SKG / SKGS destination in Arrival Time',
-    'Apply Departure Time to move to S608 hold',
-    'Declare NED / RT2D depot destination in Arrival Time',
-    'Apply Departure Time to move to RT2 depot',
-    'Verify train reaches depot endpoint',
+    'Select the train to withdraw',
+    'Train arrived at PGC NB platform, doors opened',
+    'Open train window and change the Train Readiness Mode to "Mainline Off Service"',
+    'Observe train doors closed',
+    'Remove the ITAMA',
+    'CSO onboard declared train clear completed: Acknowledge',
+    'Set "Routing" mode at PGC from "Auto (OCCA)" to "Manual (OCCM)"',
+    'Set route from Signal S1104 (PGC NB) to S704 (near PGL SB)',
+    'Set "Routing" mode at SKG from "Auto (OCCA)" to "Manual (OCCM)"',
+    'UNFLEET route from Signal S608 (SKG SB) to S600 (BGK SB)',
+    'UNSET route from Signal S608 (SKG SB) to S600 (BGK SB)',
+    'SET route from Signal S608 (SKG SB) to S803 (Depot)',
+    'Grant the ITAMA',
+    'Issue Arrival & Departure Time',
+    'Check Train information page, "Action Needed" from "YES" changed to "NO"',
+    'Train departs from PGC NB to Depot',
     'Review final withdrawal state',
   ])
 }

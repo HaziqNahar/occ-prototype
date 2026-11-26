@@ -43,6 +43,47 @@ export function hasSignalRouteCommand(signal: Pick<LineMapSignalData, 'label'>, 
   return isSignalRouteDefinitionCommandable(getSignalRouteDefinition(signal.label, routeLabel))
 }
 
+export type SignalRouteCommandKind = 'Set' | 'Unset' | 'Fleet' | 'Unfleet'
+
+type SignalRouteStatusInput = {
+  commandAvailable: boolean
+  fleetStatus: 'Fleet' | 'Not Fleet'
+  lastCommand: { kind: SignalRouteCommandKind; routeLabel: string } | null
+  routeLabel: string
+  routeSet: boolean
+}
+
+// Define Route Status box for the selected row, worded as on the client's window
+// ("Route Set / Command successful"). Blank until a command on that row has taken effect.
+export function getSignalRouteStatusText({
+  commandAvailable,
+  fleetStatus,
+  lastCommand,
+  routeLabel,
+  routeSet,
+}: SignalRouteStatusInput) {
+  if (!routeLabel) {
+    return ''
+  }
+
+  if (!commandAvailable) {
+    return 'Route command unavailable'
+  }
+
+  if (!lastCommand || lastCommand.routeLabel !== routeLabel) {
+    return ''
+  }
+
+  const tookEffect = {
+    Fleet: fleetStatus === 'Fleet',
+    Set: routeSet,
+    Unfleet: fleetStatus === 'Not Fleet',
+    Unset: !routeSet,
+  }[lastCommand.kind]
+
+  return tookEffect ? `Route ${lastCommand.kind}\nCommand successful` : ''
+}
+
 export function createSignalRouteSetOverrideSegments(
   currentRouteSegments: LineMapRuntimeState['routeSegments'],
   signal: Pick<LineMapSignalData, 'label'>,

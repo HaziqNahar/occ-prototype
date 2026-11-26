@@ -10,8 +10,6 @@ import type {
   TrainReadinessMode,
 } from '../../types'
 
-type RouteFleetStatus = 'Fleet' | 'Not Fleet'
-
 type RunScopedState<T> = {
   resetKey: string
   value: T
@@ -59,7 +57,6 @@ export default function useLineMapRunOverrides(session: OccSessionState) {
     Record<string, TrainReadinessMode>
   >(resetKey)
   const [routeControlModes, setRouteControlModes] = useRunScopedRecord<Record<string, RouteControlMode>>(resetKey)
-  const [routeFleetStatuses, setRouteFleetStatuses] = useRunScopedRecord<Record<string, RouteFleetStatus>>(resetKey)
   const [trainArrivalDestinations, setTrainArrivalDestinations] = useRunScopedRecord<
     Record<string, TrainTimeSelection>
   >(resetKey)
@@ -84,8 +81,13 @@ export default function useLineMapRunOverrides(session: OccSessionState) {
       return new Set([targetTrainId])
     }
 
-    // The fault train is placed at the incident platform; timetable playback must not move it.
-    if (activeScenarioDefinition.fault && targetTrainId && session.scenarioMode !== 'IDLE') {
+    // The fault train is placed at the incident platform, the withdrawal train
+    // at PGC NB; timetable playback must not move them.
+    if (
+      (activeScenarioDefinition.fault || activeScenarioDefinition.kind === 'TRAIN_WITHDRAWAL')
+      && targetTrainId
+      && session.scenarioMode !== 'IDLE'
+    ) {
       return new Set([targetTrainId])
     }
 
@@ -102,11 +104,9 @@ export default function useLineMapRunOverrides(session: OccSessionState) {
   return {
     lineMapRouteSegmentOverrides,
     routeControlModes,
-    routeFleetStatuses,
     setLineMapRouteSegmentOverrides,
     setManualMovementTrainIds,
     setRouteControlModes,
-    setRouteFleetStatuses,
     setTrainArrivalDestinations,
     setTrainItamaStatusOverrides,
     setTrainReadinessModeOverrides,

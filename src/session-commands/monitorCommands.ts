@@ -150,8 +150,20 @@ export function showNotice(current: OccSessionState, notice: OccSessionState['sc
   return accepted({ ...current, scenarioNotice: notice })
 }
 
-// Puts a trainee into this exercise as its Traffic Controller.
+// One trainee per exercise.
+export function getExerciseFullReason(current: OccSessionState) {
+  const inIt = current.trainees[0]
+
+  return `Exercise ${current.sessionMeta.exercise ?? 1} already has a trainee${inIt ? ` (${inIt.name})` : ''}. Remove them first.`
+}
+
+// Puts a trainee into this exercise as its Traffic Controller. An exercise has
+// one trainee; the one already in it can join again (a reload, a new window).
 export function addTrainee(current: OccSessionState, trainee: { id: string; name: string }, detail: string): SessionCommandResult {
+  if (current.trainees.some((joined) => joined.email !== trainee.id)) {
+    return { accepted: false, reason: getExerciseFullReason(current), session: current }
+  }
+
   const participant: TraineeParticipant = {
     email: trainee.id,
     joinedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -167,7 +179,7 @@ export function addTrainee(current: OccSessionState, trainee: { id: string; name
       current.evidenceLog,
       createScenarioEvidence('Trainee', 'Trainee joined', 'info', `${participant.name} ${detail}`),
     ),
-    trainees: [participant, ...current.trainees.filter((trainee) => trainee.email !== participant.email)].slice(0, 8),
+    trainees: [participant],
   })
 }
 

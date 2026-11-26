@@ -3,7 +3,8 @@ import {
   createMonitorEvent,
   createSummaryEvent,
 } from './scenarioWorkflow'
-import { initialScenarioTasks, updateSessionLifecycle } from './sessionState'
+import { getBaselineTrainState, initialScenarioTasks, updateSessionLifecycle } from './sessionState'
+import { clearTrainRecovery } from './training-scenarios/actionNeeded'
 import { normalizeLineMapRuntimeState } from './screens/line-map/lineMapRuntimeState'
 import type {
   OccSessionState,
@@ -21,9 +22,7 @@ import type {
   TrainingScenarioRuntimeEvent,
   TrainingScenarioRuntimeEventResult,
 } from './training-scenarios/types'
-import {
-  hasTrainingScenarioDefinitionTaskEvidence,
-} from './training-scenarios/assessment'
+import { applyTrainingScenarioProcedure } from './training-scenarios/procedure'
 import {
   revealTrainingScenarioTargetTrain,
 } from './training-scenarios/runtimeState'
@@ -77,6 +76,12 @@ export {
   getTrainingScenarioCompletionBlockers,
   scoreTrainingScenario,
 } from './training-scenarios/assessment'
+export {
+  acknowledgeTrainingScenarioMessage,
+  applyTrainingScenarioProcedure,
+  getPendingTrainingScenarioMessage,
+} from './training-scenarios/procedure'
+export type { TrainingScenarioMessage } from './training-scenarios/procedure'
 export type {
   TrainingScenarioDefinition,
   TrainingScenarioKind,
@@ -144,9 +149,10 @@ export function createTrainingScenarioStartSession(
       }
     : undefined
   const events = faultEvent ? [faultEvent, armedEvent] : [armedEvent]
+  // The real Alarms monitor has no "IOS scenario armed" row; the trainer keeps it in the evidence log.
   const summaryRows = faultEvent
-    ? [{ ...createSummaryEvent(faultEvent, 'red'), scenarioAlarm: true }, createSummaryEvent(armedEvent)]
-    : [createSummaryEvent(armedEvent)]
+    ? [{ ...createSummaryEvent(faultEvent, 'red'), scenarioAlarm: true }]
+    : []
 
   return {
     ...current,
@@ -183,6 +189,8 @@ export function createTrainingScenarioStartSession(
     sessionMeta: {
       ...updateSessionLifecycle(current.sessionMeta, 'RUNNING'),
       completedAt: undefined,
+      pausedAt: undefined,
+      pausedSeconds: undefined,
       startedAt: new Date().toISOString(),
     },
     trains,
@@ -214,14 +222,6 @@ function injectTrainingScenarioFault(
 export function getTrainingScenarioArmNotice(definition: TrainingScenarioDefinition, faultLocation?: FaultLocation) {
   if (definition.armNotice) {
     return resolveFaultText(definition.armNotice, faultLocation)
-  }
-
-  if (definition.kind === 'TRAIN_LAUNCH') {
-    return `${definition.title} armed. Select an eligible SKG-origin timetable train to launch.`
-  }
-
-  if (definition.kind === 'TRAIN_WITHDRAWAL') {
-    return `${definition.title} armed. Select a live timetable train to withdraw.`
   }
 
   if (definition.fault) {
@@ -281,7 +281,8 @@ export function resetTrainingScenarioRuntime(current: OccSessionState): OccSessi
       ...lineMap,
       routeSegments: {},
     },
-    trains: resetTrainingScenarioTrainCommandState(current.trains, stagedLaunchTrainId, preserveLaunchTrainId),
+    routeFleetStatuses: {},
+    trains: resetTrainingScenarioTrainCommandState(current.trains, stagedLaunchTrainId, preserveLaunchTrainId, current.timetableName),
   }
 }
 
@@ -310,6 +311,7 @@ function resetTrainingScenarioTrainCommandState(
   trains: readonly TrainState[],
   stagedLaunchTrainId?: string,
   preserveLaunchTrainId?: string,
+  timetableName?: OccSessionState['timetableName'],
 ): TrainState[] {
   return trains.map((train) => {
     const shouldPreserveLaunchTrain = preserveLaunchTrainId === train.id
@@ -318,9 +320,16 @@ function resetTrainingScenarioTrainCommandState(
       && !shouldPreserveLaunchTrain
       && train.timetablePlayback === false
     )
+    // The launch train started at train and schedule number 0; it gets its roster numbers back.
+    const baselineLaunchTrain = shouldClearStagedLaunchTrain && timetableName
+      ? getBaselineTrainState(timetableName, train.id)
+      : undefined
 
     return {
-      ...train,
+      ...clearTrainRecovery(train),
+      ...(baselineLaunchTrain
+        ? { scheduleNumber: baselineLaunchTrain.scheduleNumber, trainNumber: baselineLaunchTrain.trainNumber }
+        : {}),
       ...(shouldPreserveLaunchTrain
         ? {
             isMoving: false,
@@ -371,7 +380,7 @@ export function applyTrainingScenarioRuntimeEvent(
   }
 
   const taskIds = getRuntimeEventTrainingTaskIds(scenarioSession, definition.kind, event)
-  const scenarioTaskIds = getRuntimeEventScenarioTaskIds(definition.kind, event)
+  const scenarioTaskIds = getRuntimeEventScenarioTaskIds(scenarioSession, definition.kind, event)
   let next = scenarioSession
   const completedTaskIds: string[] = []
 
@@ -409,12 +418,15 @@ export function applyTrainingScenarioRuntimeEvent(
     ? getTrainingScenarioTrainSelectionNotice(definition, event.trainId)
     : undefined
 
+  // Train Launch / Withdrawal steps the simulator reports with this event.
+  const procedural = applyTrainingScenarioProcedure(next, { event })
+
   return {
     allowed: true,
     completedTaskIds,
     next: trainSelectionNotice
-      ? { ...next, scenarioNotice: trainSelectionNotice }
-      : next,
+      ? { ...procedural, scenarioNotice: trainSelectionNotice }
+      : procedural,
   }
 }
 
@@ -450,58 +462,14 @@ function getRuntimeEventTrainingTaskIds(
   kind: TrainingScenarioKind,
   event: TrainingScenarioRuntimeEvent,
 ): readonly string[] {
-  const normalizeRuntimeValue = (value: string) => value.trim().toUpperCase()
-  const isSkgSkgsSelection = (station: string, platformSiding: string) => (
-    normalizeRuntimeValue(station) === 'SKG' && normalizeRuntimeValue(platformSiding) === 'SKGS'
-  )
-  const isNedRt2dSelection = (station: string, platformSiding: string) => (
-    normalizeRuntimeValue(station) === 'NED' && normalizeRuntimeValue(platformSiding) === 'RT2D'
-  )
-
-  if (kind === 'TRAIN_LAUNCH') {
-    switch (event.type) {
-      case 'TRAIN_SELECTED':
-        return ['select-launch-train']
-      case 'ROUTE_SET':
-        return event.routeLabel === 'Route R655_617' ? ['set-launch-route'] : []
-      case 'DEPARTURE_TIME_CONFIRMED':
-        return ['dispatch-launch-train']
-      case 'SCENARIO_REVIEWED':
-        return ['review-launch-outcome']
-      default:
-        return []
-    }
-  }
-
-  if (kind === 'TRAIN_WITHDRAWAL') {
-    switch (event.type) {
-      case 'TRAIN_SELECTED':
-        return ['select-withdrawal-train']
-      case 'ROUTE_SET':
-        return ['set-withdrawal-route']
-      case 'ARRIVAL_DESTINATION_SET':
-        if (isSkgSkgsSelection(event.station, event.platformSiding)) {
-          return ['declare-last-station-destination']
-        }
-
-        if (isNedRt2dSelection(event.station, event.platformSiding)) {
-          return ['declare-depot-destination']
-        }
-
-        return []
-      case 'DEPARTURE_TIME_CONFIRMED':
-        return hasTrainingScenarioDefinitionTaskEvidence(session, 'declare-depot-destination')
-          ? ['trigger-withdrawal-movement']
-          : hasTrainingScenarioDefinitionTaskEvidence(session, 'declare-last-station-destination')
-            ? ['move-to-s608-hold']
-            : []
-      case 'DEPOT_ENDPOINT_REACHED':
-        return ['verify-depot-endpoint']
-      case 'SCENARIO_REVIEWED':
-        return ['review-withdrawal-outcome']
-      default:
-        return []
-    }
+  // Train Launch and Train Withdrawal: the procedure steps complete in
+  // procedure.ts; only the trainer's Review step completes here.
+  if (kind === 'TRAIN_LAUNCH' || kind === 'TRAIN_WITHDRAWAL') {
+    return event.type === 'SCENARIO_REVIEWED'
+      ? getTrainingScenarioDefinition(session.activeScenario.id).tasks
+        .filter((task) => task.mappedTaskId === 'completeScenario')
+        .map((task) => task.id)
+      : []
   }
 
   // Fault, disruption and unscheduled withdrawal scenarios: each task declares which live event completes it.
@@ -531,6 +499,7 @@ function getRuntimeEventTrainingTaskIds(
 }
 
 function getRuntimeEventScenarioTaskIds(
+  session: OccSessionState,
   kind: TrainingScenarioKind,
   event: TrainingScenarioRuntimeEvent,
 ): readonly ScenarioTaskId[] {
@@ -538,7 +507,19 @@ function getRuntimeEventScenarioTaskIds(
     return ['dispatchTrain']
   }
 
-  if (event.type === 'DEPARTURE_TIME_CONFIRMED' && kind !== 'TRAIN_LAUNCH') {
+  // Launch and Withdrawal keep the run's selected / route / dispatched flags
+  // (the line map and step timings use them) next to their procedure steps.
+  if (kind === 'TRAIN_LAUNCH' || kind === 'TRAIN_WITHDRAWAL') {
+    const flag: ScenarioTaskId | undefined = event.type === 'TRAIN_SELECTED'
+      ? 'selectTrain'
+      : event.type === 'ROUTE_SET' && (kind === 'TRAIN_WITHDRAWAL' || event.routeLabel === 'Route R655_617')
+        ? 'setRoute'
+        : event.type === 'DEPARTURE_TIME_CONFIRMED' ? 'dispatchTrain' : undefined
+
+    return flag && !session.scenarioTasks[flag] ? [flag] : []
+  }
+
+  if (event.type === 'DEPARTURE_TIME_CONFIRMED') {
     return ['dispatchTrain']
   }
 

@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { getSignalRouteStatusText } from '../../screens/line-map/signalRouteCommands'
+import type { SignalRouteCommandKind } from '../../screens/line-map/signalRouteCommands'
 import usePopupDrag from '../train-control/usePopupDrag'
 import Win98HtmlButton from '../train-control/Win98HtmlButton'
 
@@ -14,7 +16,6 @@ type SignalRouteDefinitionWindowProps = {
   routeLabels: readonly string[]
   routeSetLabels: readonly string[]
   signalLabel: string
-  statusText: string
 }
 
 type RouteFleetStatus = 'Fleet' | 'Not Fleet'
@@ -34,7 +35,6 @@ function SignalRouteDefinitionWindow({
   routeLabels,
   routeSetLabels,
   signalLabel,
-  statusText,
 }: SignalRouteDefinitionWindowProps) {
   const popupDrag = usePopupDrag()
   const confirmationDrag = usePopupDrag()
@@ -44,6 +44,7 @@ function SignalRouteDefinitionWindow({
   const [routeScroll, setRouteScroll] = useState({ max: 1, top: 0 })
   const [routeScrollDrag, setRouteScrollDrag] = useState<{ startScrollTop: number; startY: number } | null>(null)
   const [pendingSetRouteLabel, setPendingSetRouteLabel] = useState<string | null>(null)
+  const [lastCommand, setLastCommand] = useState<{ kind: SignalRouteCommandKind; routeLabel: string } | null>(null)
   const selectedRouteLabel = hasSelectedRouteRow ? routeLabels[selectedRouteIndex] ?? '' : ''
   const confirmationRouteLabel = pendingSetRouteLabel ?? selectedRouteLabel
   const selectedRouteSet = routeSetLabels.includes(selectedRouteLabel)
@@ -51,7 +52,8 @@ function SignalRouteDefinitionWindow({
   const selectedRouteFleetControlDisabled = routeFleetControlDisabledLabels.includes(selectedRouteLabel)
   const selectedRouteFleetStatus = routeFleetStatuses[selectedRouteLabel] ?? 'Not Fleet'
   const canSetRoute = hasSelectedRouteRow && selectedRouteLabel.length > 0 && selectedRouteCommandAvailable && !selectedRouteSet && pendingSetRouteLabel === null
-  const canUnsetRoute = hasSelectedRouteRow && selectedRouteSet
+  // As on the client's Define Route window: a fleeted route is unfleeted before it can be unset.
+  const canUnsetRoute = hasSelectedRouteRow && selectedRouteSet && selectedRouteFleetStatus !== 'Fleet'
   const canUnfleetRoute = hasSelectedRouteRow && !selectedRouteFleetControlDisabled && selectedRouteFleetStatus === 'Fleet'
   const canFleetRoute = hasSelectedRouteRow && !selectedRouteFleetControlDisabled && selectedRouteFleetStatus === 'Not Fleet'
   const showRouteSetConfirmation = pendingSetRouteLabel !== null
@@ -87,6 +89,7 @@ function SignalRouteDefinitionWindow({
     }
 
     setPendingSetRouteLabel(null)
+    setLastCommand({ kind: 'Unset', routeLabel: selectedRouteLabel })
     onUnset(selectedRouteLabel)
   }
 
@@ -227,14 +230,20 @@ function SignalRouteDefinitionWindow({
           </button>
           <button
             disabled={!canUnfleetRoute}
-            onClick={() => onSetFleetStatus(selectedRouteLabel, 'Not Fleet')}
+            onClick={() => {
+              setLastCommand({ kind: 'Unfleet', routeLabel: selectedRouteLabel })
+              onSetFleetStatus(selectedRouteLabel, 'Not Fleet')
+            }}
             type="button"
           >
             Unfleet
           </button>
           <button
             disabled={!canFleetRoute}
-            onClick={() => onSetFleetStatus(selectedRouteLabel, 'Fleet')}
+            onClick={() => {
+              setLastCommand({ kind: 'Fleet', routeLabel: selectedRouteLabel })
+              onSetFleetStatus(selectedRouteLabel, 'Fleet')
+            }}
             type="button"
           >
             Fleet
@@ -243,13 +252,13 @@ function SignalRouteDefinitionWindow({
         <label className="sig-route-status">
           <span>Status</span>
           <output>
-            {!hasSelectedRouteRow
-              ? ''
-              : selectedRouteSet
-                ? 'Route set successful'
-                : selectedRouteCommandAvailable
-                  ? statusText
-                  : 'Route command unavailable'}
+            {getSignalRouteStatusText({
+              commandAvailable: selectedRouteCommandAvailable,
+              fleetStatus: selectedRouteFleetStatus,
+              lastCommand,
+              routeLabel: selectedRouteLabel,
+              routeSet: selectedRouteSet,
+            })}
           </output>
         </label>
         <div className="sig-route-footer">
@@ -283,6 +292,7 @@ function SignalRouteDefinitionWindow({
             <Win98HtmlButton
               onClick={() => {
                 setPendingSetRouteLabel(null)
+                setLastCommand({ kind: 'Set', routeLabel: confirmationRouteLabel })
                 onSet(confirmationRouteLabel)
               }}
             >

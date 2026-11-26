@@ -22,12 +22,20 @@ export function createScenarioEvidence(
     id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
     result,
     source,
-    time: new Date().toLocaleTimeString([], {
+    // 24-hour HH:MM:SS, whatever the server's locale.
+    time: new Date().toLocaleTimeString('en-GB', {
       hour: '2-digit',
+      hourCycle: 'h23',
       minute: '2-digit',
       second: '2-digit',
     }),
   }
+}
+
+// A wrong action: the trainee's refused command. The trainer's own refusals
+// are recorded too, but are not the trainee's mistakes.
+export function isWrongAction(evidence: Pick<ScenarioEvidence, 'actorRole' | 'result'>) {
+  return evidence.result === 'rejected' && evidence.actorRole !== 'trainer'
 }
 
 export function appendScenarioEvidence(

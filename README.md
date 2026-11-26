@@ -256,6 +256,7 @@ backend data (stop the backend first).
 | `POST /api/class/join` | Trainee: join the exercise with `{ code }` |
 | `POST /api/class/assign` | Trainer: put a trainee in an exercise, `{ traineeId, sessionId }` |
 | `GET /api/history`, `GET /api/history/<run id>` | Past runs (`?trainee=` to filter), and one run with its checklist and actions. Trainees get their own only |
+| `POST /api/history/<run id>/notes` | Trainer: save notes on a saved run, also a stopped one |
 | `GET /api/progress?trainee=<id>` | A trainee's progress (a trainee gets their own) |
 | `GET /api/admin/backups`, `POST /api/admin/backups` | Admin: list backups, make one now |
 | `GET /api/reports/latest` | Report summary of the current run, built by the server |
@@ -265,8 +266,10 @@ backend data (stop the backend first).
 Any other address is the app itself, served from `dist/` (`OCC_STATIC_DIR`); a
 production build talks to the server it was loaded from.
 
-A run is archived (and appears in the history) when it is completed, or when
-the trainer saves notes on its report; runs stopped without either are not kept.
+A run is archived (and appears in the history) when it is completed, when the
+trainer saves notes on its report, or when it is stopped (or replaced by a new
+run) with a trainee in it; a stopped run is kept as not completed. Trainer
+notes can be added to any saved run from its History panel.
 
 Session requests take an optional `?session=<code or id>`; without it a trainee
 gets their own exercise and everyone else Exercise 1. Completed runs are archived automatically.

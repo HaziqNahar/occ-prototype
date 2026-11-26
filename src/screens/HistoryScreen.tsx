@@ -8,7 +8,7 @@ import SidePanel from '../components/SidePanel'
 import { SkeletonBlock, SkeletonRows } from '../components/Skeleton'
 import { exerciseApi } from '../exerciseClient'
 import type { TraineeAccount } from '../exerciseClient'
-import { describeAction, getRunTime } from '../history'
+import { describeAction, formatClock, getRunTime } from '../history'
 import { getScenarioTaskPlaceTag } from '../iosScenarioRoles'
 import type { RunDetail, RunSummary } from '../history'
 import { downloadCsv, formatResult, formatRunTime, historyApi } from '../historyClient'
@@ -61,23 +61,41 @@ function sortRuns(runs: RunSummary[], key: SortKey, ascending: boolean) {
 // When, how and how it went, as short facts.
 function summaryFacts(run: RunDetail) {
   const hints = run.mode === 'PRACTICE' && run.aidsUsed ? run.aidsUsed.showMe + run.aidsUsed.locate : undefined
+  // The same count as the refusals listed under To discuss.
+  const wrong = traineeRefusalTexts(run).length
 
   return [
     formatRunTime(run.startedAt ?? run.completedAt),
     run.mode ? modeLabel(run.mode) : '',
     run.durationLabel ?? '',
-    `${run.rejectedActions} wrong ${run.rejectedActions === 1 ? 'action' : 'actions'}`,
+    `${wrong} wrong ${wrong === 1 ? 'action' : 'actions'}`,
     hints === undefined ? '' : `${hints} ${hints === 1 ? 'hint' : 'hints'}`,
     run.exercise ? `Exercise ${run.exercise}` : '',
   ].filter(Boolean)
 }
 
+// The trainee's refused actions, each once with how often: the wrong actions.
+// Older reports have no list; their action log's trainee refusals stand in.
+function traineeRefusalTexts(run: RunDetail) {
+  return run.refusals ?? run.actions
+    .filter((action) => action.accepted === false && action.actorRole !== 'trainer')
+    .map((action) => action.detail ?? describeAction(action.actionType))
+}
+
+function traineeRefusals(run: RunDetail) {
+  const texts = traineeRefusalTexts(run)
+  const counts = new Map<string, number>()
+
+  texts.forEach((text) => counts.set(text, (counts.get(text) ?? 0) + 1))
+
+  return [...counts].map(([text, count]) => (count > 1 ? `${text} (×${count})` : text))
+}
+
 // What to debrief, from the saved run: refusals, missed steps and hints.
 function discussPoints(run: RunDetail) {
   const points: Array<{ text: string; tone: 'bad' | 'info' }> = []
-  const refusals = new Set(run.actions.filter((action) => action.accepted === false).map((action) => action.detail ?? describeAction(action.actionType)))
 
-  refusals.forEach((text) => points.push({ text: `Refused: ${text}`, tone: 'bad' }))
+  traineeRefusals(run).forEach((text) => points.push({ text: `Refused: ${text}`, tone: 'bad' }))
   run.tasks
     .filter((task) => !task.complete && task.monitor !== 'IOS')
     .forEach((task) => points.push({ text: `${run.completed ? 'Missed' : 'Not done'}: ${task.label}${task.critical ? ' (critical)' : ''}`, tone: 'bad' }))
@@ -89,6 +107,45 @@ function discussPoints(run: RunDetail) {
   }
 
   return points
+}
+
+// The trainer's notes on a saved run, completed or stopped, editable here.
+function RunNotes({ onSaved, run }: { onSaved: (notes: string) => void; run: RunDetail }) {
+  const [notes, setNotes] = useState(run.notes)
+  const [state, setState] = useState<{ at?: string; message?: string; state: 'idle' | 'saving' | 'saved' | 'error' }>({ state: 'idle' })
+
+  const save = () => {
+    setState({ state: 'saving' })
+    void historyApi.saveNotes(run.id, notes)
+      .then(() => {
+        setState({ at: formatClock(), state: 'saved' })
+        onSaved(notes)
+      })
+      .catch((error: Error) => setState({ message: error.message, state: 'error' }))
+  }
+
+  return (
+    <section className="history-notes-edit" aria-label="Trainer notes">
+      <h3>Trainer notes</h3>
+      <textarea
+        aria-label="Trainer notes"
+        onChange={(event) => {
+          setNotes(event.target.value)
+          setState({ state: 'idle' })
+        }}
+        placeholder="Add feedback for the trainee…"
+        rows={2}
+        value={notes}
+      />
+      <div className="report-notes-actions">
+        <button type="button" className="is-primary" disabled={state.state === 'saving' || notes === run.notes} onClick={save}>
+          {state.state === 'saving' ? 'Saving…' : 'Save notes'}
+        </button>
+        {state.state === 'saved' && <span className="report-saved" role="status">✓ Saved at {state.at}</span>}
+        {state.state === 'error' && <span className="report-save-error" role="alert">{state.message}</span>}
+      </div>
+    </section>
+  )
 }
 
 function readParam(name: string) {
@@ -229,7 +286,7 @@ function HistoryScreen({ onNavigate, onSignOut, user }: HistoryScreenProps) {
         ) : runs && runs.length === 0 ? (
           <EmptyState
             icon="runs"
-            text={isTrainer ? 'A run is saved when you save its report or complete it.' : 'Your runs appear here once your trainer saves them.'}
+            text={isTrainer ? 'A run is saved when it is completed or stopped.' : 'Your runs appear here once your trainer saves them.'}
             title="No runs yet"
           />
         ) : runs && shownRuns.length === 0 ? (
@@ -326,7 +383,16 @@ function HistoryScreen({ onNavigate, onSignOut, user }: HistoryScreenProps) {
                 </div>
               </div>
 
-              {shownDetail.notes && (
+              {isTrainer ? (
+                <RunNotes
+                  key={shownDetail.id}
+                  onSaved={(notes) => {
+                    setDetail((current) => (current?.id === shownDetail.id ? { ...current, notes } : current))
+                    setRuns((current) => current?.map((run) => (run.id === shownDetail.id ? { ...run, notes } : run)) ?? current)
+                  }}
+                  run={shownDetail}
+                />
+              ) : shownDetail.notes && (
                 <blockquote className="history-notes">
                   <strong>Trainer notes</strong>
                   <span>{shownDetail.notes}</span>
@@ -366,7 +432,7 @@ function HistoryScreen({ onNavigate, onSignOut, user }: HistoryScreenProps) {
                   <tbody>
                     {shownDetail.actions.map((action, index) => (
                       <tr className={action.accepted === false ? 'is-refused' : undefined} key={`${action.at}-${index}`}>
-                        <td>{new Date(action.at).toLocaleTimeString()}</td>
+                        <td>{formatClock(new Date(action.at))}</td>
                         <td>{action.actor ?? '—'}{action.actorRole ? ` (${action.actorRole})` : ''}</td>
                         <td>{describeAction(action.actionType)}{action.subject && <small> · {action.subject}</small>}</td>
                         <td>{action.accepted === false ? `Refused${action.detail ? `: ${action.detail}` : ''}` : 'Done'}</td>

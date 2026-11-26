@@ -1,9 +1,12 @@
 import type { TrainDoorCommand } from '../components/train-control/trainCommandState'
 import { nelTimetableOptions } from '../data/nelTimetable'
+import { appendScenarioEvidence, createScenarioEvidence } from '../scenario'
 import { finalizeSessionUpdate } from '../sessionState'
 import { TRAINING_AIDS } from '../trainingAids'
 import type { TrainingAid } from '../trainingAids'
 import {
+  acknowledgeTrainingScenarioMessage,
+  applyTrainingScenarioProcedure,
   applyTrainingScenarioTimetableCompletion,
   applyTrainingScenarioTimetableStep,
 } from '../trainingScenarios'
@@ -11,8 +14,10 @@ import type { OccSessionState } from '../types'
 import { updateAssessmentMetrics } from './assessment'
 import {
   acknowledgeItama,
+  applyPtiInitialisation,
   applyStationPanelCommand,
   applySignalRoute,
+  applySignalRouteFleet,
   applyTrainHold,
   completeManualRoute,
   confirmDeparture,
@@ -24,6 +29,7 @@ import {
   openTrainView,
   selectTrain,
   setArrivalDestination,
+  setRouteMode,
 } from './lineMapCommands'
 import {
   acknowledgeAlarms,
@@ -37,6 +43,7 @@ import {
   showNotice,
   recordTrainingAidUse,
 } from './monitorCommands'
+import { isRunActive } from './runGuards'
 import { applySimPatch } from './simPatch'
 import {
   assignLaunchTrain,
@@ -51,6 +58,7 @@ import {
   setTrainingAids,
 } from './trainerCommands'
 import type {
+  SessionActor,
   SessionCommand,
   SessionCommandContext,
   SessionCommandResult,
@@ -78,6 +86,7 @@ const TRAIN_COMMANDS = new Set<SessionCommandType>([
   'ITAMA_CONFIRM',
   'MANUAL_ROUTE_COMPLETED',
   'OPEN_TRAIN_VIEW',
+  'PTI_INITIALISATION',
   'SCADA_TRAIN_COMMAND',
   'SELECT_TRAIN',
   'TIMETABLE_TRIP_ACTION',
@@ -163,6 +172,18 @@ export function validateSessionCommand(command: unknown): string | null {
         : 'Expected a train or station and a command.'
     case 'SIGNAL_ROUTE':
       return isText(value.signalLabel) && isText(value.routeLabel) && typeof value.set === 'boolean' ? null : 'Expected a signal and route.'
+    case 'SIGNAL_ROUTE_FLEET':
+      return isText(value.signalLabel) && isText(value.routeLabel) && typeof value.fleet === 'boolean' ? null : 'Expected a signal and route.'
+    case 'PTI_INITIALISATION':
+      return isText(value.trainId)
+        && typeof value.trainNumber === 'string' && /^\d{1,3}$/.test(value.trainNumber)
+        && typeof value.scheduleNumber === 'string' && /^\d{1,4}$/.test(value.scheduleNumber)
+        ? null
+        : 'Expected a train, train number and schedule number.'
+    case 'SET_ROUTE_MODE':
+      return isText(value.panelCode) && (value.mode === 'OCCA' || value.mode === 'OCCM') ? null : 'Expected a station and routing mode.'
+    case 'SCENARIO_MESSAGE_ACK':
+      return isText(value.messageId) ? null : 'Expected a message.'
     case 'ARRIVAL_DESTINATION':
       return isText(value.trainId) && typeof value.station === 'string' && typeof value.platformSiding === 'string' && isDirection(value.direction)
         ? null
@@ -224,8 +245,8 @@ function applySimScenarioEvents(session: OccSessionState, events: readonly SimSc
   }, session)
 }
 
-// New evidence rows record who sent the command.
-function tagNewEvidence(before: OccSessionState['evidenceLog'], after: OccSessionState['evidenceLog'], actorName: string) {
+// New evidence rows record who sent the command, and whether trainer or trainee.
+function tagNewEvidence(before: OccSessionState['evidenceLog'], after: OccSessionState['evidenceLog'], actor: SessionActor) {
   if (before === after) {
     return after
   }
@@ -233,8 +254,47 @@ function tagNewEvidence(before: OccSessionState['evidenceLog'], after: OccSessio
   const existingIds = new Set(before.map((evidence) => evidence.id))
 
   return after.map((evidence) => (
-    existingIds.has(evidence.id) || evidence.actor ? evidence : { ...evidence, actor: actorName }
+    existingIds.has(evidence.id) || (evidence.actor && evidence.actorRole)
+      ? evidence
+      : { ...evidence, actor: evidence.actor || actor.name, actorRole: evidence.actorRole ?? actor.role }
   ))
+}
+
+// Refused commands that are not operator actions in a run: screen plumbing,
+// joining and leaving, and the train simulation.
+const UNRECORDED_REFUSALS = new Set<SessionCommandType>([
+  'ASSIGN_TRAINEE',
+  'SET_TIMETABLE_VIEW',
+  'SHOW_NOTICE',
+  'SIM_UPDATE',
+  'TRAINEE_JOIN',
+  'TRAINEE_LEAVE',
+  'USE_TRAINING_AID',
+])
+
+// A command refused during a run goes into the run's evidence, so the console's
+// Live feed and Wrong count, the report and History all see it. A refusal
+// that already added its own "rejected" row is not recorded twice.
+function recordRefusal(before: OccSessionState, command: SessionCommand, result: SessionCommandResult, actor: SessionActor): SessionCommandResult {
+  if (result.accepted || !result.reason || !isRunActive(before) || UNRECORDED_REFUSALS.has(command.type)) {
+    return result
+  }
+
+  const existingIds = new Set(before.evidenceLog.map((evidence) => evidence.id))
+
+  if (result.session.evidenceLog.some((evidence) => evidence.result === 'rejected' && !existingIds.has(evidence.id))) {
+    return result
+  }
+
+  const source = actor.role === 'trainer' ? 'IOS Scenario Runtime' : 'Scenario Guard'
+
+  return {
+    ...result,
+    session: {
+      ...result.session,
+      evidenceLog: appendScenarioEvidence(result.session.evidenceLog, createScenarioEvidence(source, 'Action rejected', 'rejected', result.reason)),
+    },
+  }
 }
 
 function runCommand(session: OccSessionState, command: SessionCommand, context: SessionCommandContext): SessionCommandResult {
@@ -279,6 +339,14 @@ function runCommand(session: OccSessionState, command: SessionCommand, context: 
       return applyStationPanelCommand(session, command)
     case 'SIGNAL_ROUTE':
       return applySignalRoute(session, command.signalLabel, command.routeLabel, command.set)
+    case 'SIGNAL_ROUTE_FLEET':
+      return applySignalRouteFleet(session, command.signalLabel, command.routeLabel, command.fleet)
+    case 'PTI_INITIALISATION':
+      return applyPtiInitialisation(session, command)
+    case 'SET_ROUTE_MODE':
+      return setRouteMode(session, command.panelCode, command.mode)
+    case 'SCENARIO_MESSAGE_ACK':
+      return acknowledgeTrainingScenarioMessage(session, command.messageId)
     case 'ARRIVAL_DESTINATION':
       return setArrivalDestination(session, command)
     case 'TRAIN_DEPARTURE':
@@ -324,19 +392,21 @@ export function applySessionCommand(
     return { accepted: false, reason: `Unknown train ${commandTrainId}.`, session }
   }
 
-  const result = runCommand(session, command, context)
+  const result = recordRefusal(session, command, runCommand(session, command, context), context.actor)
+  // Train Launch / Withdrawal: the procedure steps this command (or the state it left) completes.
+  const updated = result.accepted ? applyTrainingScenarioProcedure(result.session, { command }) : result.session
 
-  if (result.session === session) {
+  if (updated === session) {
     return result
   }
 
-  const finalized = finalizeSessionUpdate(result.session)
+  const finalized = finalizeSessionUpdate(updated)
 
   return {
     ...result,
     session: {
       ...finalized,
-      evidenceLog: tagNewEvidence(session.evidenceLog, finalized.evidenceLog, context.actor.name),
+      evidenceLog: tagNewEvidence(session.evidenceLog, finalized.evidenceLog, context.actor),
       assessmentMetrics: updateAssessmentMetrics(session, finalized),
       updatedAt: Date.now(),
     },

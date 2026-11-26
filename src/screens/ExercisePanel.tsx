@@ -5,13 +5,17 @@ import SelectField from '../components/SelectField'
 import { nelTimetableOptions } from '../data/nelTimetable'
 import type { NelTimetableName } from '../data/nelTimetable'
 import type { ExerciseSummary, TraineeAccount } from '../exerciseClient'
+import { formatDuration, getRunId, toClockTime } from '../history'
 import { categoriseScenarioEvidence } from '../iosEvidenceTrail'
 import { getScenarioTaskOwner, getScenarioTaskPlaceTag } from '../iosScenarioRoles'
 import { openOccMonitors } from '../occMonitors'
+import { isWrongAction } from '../scenario'
 import { scenarioTemplates } from '../scenarioLibrary'
 import { isRunActive, NO_TRAINEE_REASON, TRAINER_END_RUN_REASON } from '../session-commands/runGuards'
 import type { SessionActor, SessionCommand } from '../session-commands/types'
+import { getSessionId } from '../sessionCode'
 import { getOnlineMonitors, occMonitors } from '../sessionPresence'
+import { getRunElapsedSeconds } from '../sessionState'
 import {
   findTrainingScenarioDefinition,
   getActiveTrainingScenarioTargetTrainId,
@@ -37,6 +41,8 @@ type ExercisePanelProps = {
   onAttention?: (needsTrainer: boolean) => void
   onClose: (sessionId: string) => void
   onOpenReport: (sessionCode: string) => void
+  // Opens a saved run in History (for notes on a stopped run); needs the server.
+  onOpenRun?: (runId: string) => void
   onSignedOut: () => void
   token: string | null
   trainees: TraineeAccount[]
@@ -47,6 +53,10 @@ const trainingModeOptions: Array<{ label: string; value: TrainingMode }> = [
   { label: 'Assessment', value: 'ASSESSMENT' },
   { label: 'Player', value: 'PLAYER' },
 ]
+// Player (playback for review) has nothing to play back yet, so it is not
+// offered; its code stays for when it returns.
+const offeredModeOptions = trainingModeOptions.filter((option) => option.value !== 'PLAYER')
+const offeredMode = (mode: TrainingMode): TrainingMode => (mode === 'PLAYER' ? 'PRACTICE' : mode)
 
 // One line under each scenario card: what it trains.
 const scenarioBlurbs: Record<string, string> = {
@@ -99,15 +109,7 @@ const consoleTemplates = scenarioTemplates.filter((template) => template.trainin
 
 // mm:ss, or h:mm:ss once a run passes an hour (a run left open overnight
 // would otherwise read 1378:49).
-function formatElapsed(totalSeconds: number) {
-  const seconds = Math.max(0, Math.floor(totalSeconds))
-  const pad = (value: number) => String(value).padStart(2, '0')
-  const hours = Math.floor(seconds / 3600)
-
-  return hours > 0
-    ? `${hours}:${pad(Math.floor((seconds % 3600) / 60))}:${pad(seconds % 60)}`
-    : `${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}`
-}
+const formatElapsed = formatDuration
 
 function durationSeconds(duration: string) {
   const [minutes, seconds] = duration.split(':').map(Number)
@@ -115,8 +117,15 @@ function durationSeconds(duration: string) {
   return Number.isFinite(minutes) && Number.isFinite(seconds) ? minutes * 60 + seconds : 0
 }
 
+// A new session offers Train Launch first (the idle scenario's own kind is a door fault).
+const DEFAULT_TEMPLATE_ID = 'train-launch'
+
 function getTemplateIdForScenario(scenarioId: string) {
   const definition = getTrainingScenarioDefinition(scenarioId)
+
+  if (definition.id === 'idle' && consoleTemplates.some((template) => template.id === DEFAULT_TEMPLATE_ID)) {
+    return DEFAULT_TEMPLATE_ID
+  }
 
   return consoleTemplates.find((template) => template.trainingScenarioKind === definition.kind)?.id ?? consoleTemplates[0].id
 }
@@ -133,19 +142,28 @@ function ExercisePanel({
   onAttention,
   onClose,
   onOpenReport,
+  onOpenRun,
   onSignedOut,
   token,
   trainees,
 }: ExercisePanelProps) {
   const { dispatch: dispatchCommand, session, synced } = useOccSession(getActor, token, onSignedOut, exercise?.id ?? null)
   const [commandProblem, setCommandProblem] = useState('')
+  // After Complete or Stop: where the run went (Complete also offers its report).
+  const [endCue, setEndCue] = useState<{ kind: 'completed' | 'stopped'; runId?: string } | null>(null)
   // Say when the server refused a command or could not be reached, rather than
-  // leaving the trainer to wonder why nothing happened.
-  const dispatch = (command: SessionCommand) => dispatchCommand(command).then((outcome) => {
-    setCommandProblem(outcome.accepted && !outcome.reason ? '' : outcome.reason ?? 'The training server did not accept that.')
+  // leaving the trainer to wonder why nothing happened. The next command
+  // clears the warning and any end-of-run cue.
+  const dispatch = (command: SessionCommand) => {
+    setCommandProblem('')
+    setEndCue(null)
 
-    return outcome
-  })
+    return dispatchCommand(command).then((outcome) => {
+      setCommandProblem(outcome.accepted && !outcome.reason ? '' : outcome.reason ?? 'The training server did not accept that.')
+
+      return outcome
+    })
+  }
   const headingId = useId()
   const number = session.sessionMeta.exercise ?? exercise?.exercise ?? 1
   const activeDefinition = getTrainingScenarioDefinition(session.activeScenario.id)
@@ -157,7 +175,7 @@ function ExercisePanel({
   ))
   const selectedIncident = template.incidents.includes(incident) ? incident : template.incidents[0]
   const selectedDefinition = findTrainingScenarioDefinition(template.trainingScenarioKind!, selectedIncident)
-  const [trainingMode, setTrainingMode] = useState<TrainingMode>(session.trainingMode)
+  const [trainingMode, setTrainingMode] = useState<TrainingMode>(() => offeredMode(session.trainingMode))
   const [timetableName, setTimetableName] = useState<NelTimetableName>(session.timetableName)
   const [launchTrainChoice, setLaunchTrainChoice] = useState('')
   const [timeTarget, setTimeTarget] = useState('')
@@ -175,7 +193,6 @@ function ExercisePanel({
   const startedAt = session.sessionMeta?.startedAt ? Date.parse(session.sessionMeta.startedAt) : undefined
   const isRunning = session.scenarioMode === 'RUNNING'
   const aidsOn = areTrainingAidsOn(session)
-  const notice = session.scenarioNotice
   const onlineMonitors = getOnlineMonitors(session, now)
   // Trainees type this code: never show the placeholder one.
   const sessionCode = synced ? session.sessionMeta.code : '----'
@@ -196,7 +213,8 @@ function ExercisePanel({
   const timeTargetIsValid = /^\d{2}:[0-5]\d$/.test(timeTargetValue) && timeTargetValue !== '00:00'
   // A completed run's time stops at completion.
   const completedAt = isComplete && session.sessionMeta?.completedAt ? Date.parse(session.sessionMeta.completedAt) : undefined
-  const elapsedSeconds = !isIdle && startedAt ? ((completedAt ?? now) - startedAt) / 1000 : 0
+  // Paused time is left out, so the clock stands still while paused.
+  const elapsedSeconds = !isIdle && startedAt ? getRunElapsedSeconds(session.sessionMeta, completedAt ?? now, startedAt) : 0
   const elapsed = !isIdle && startedAt ? formatElapsed(elapsedSeconds) : '--:--'
   const overTarget = !isIdle && Boolean(startedAt) && elapsedSeconds > durationSeconds(session.activeScenario.duration)
   const brief = activeDefinition.armNotice
@@ -207,7 +225,6 @@ function ExercisePanel({
   const subtitle = [
     session.activeScenario.incident.toLowerCase() !== activeDefinition.title.toLowerCase() ? session.activeScenario.incident : '',
     targetTrainId ? `Train ${targetTrainId}` : activeDefinition.noTargetTrain ? 'line-wide' : 'train not chosen yet',
-    session.trainingMode.toLowerCase(),
   ].filter(Boolean).join(' · ')
 
   // Steps: the one the trainee is on, a couple ahead, and every step the
@@ -224,9 +241,9 @@ function ExercisePanel({
     ? upcoming
     : upcoming.filter((task, index) => index < UPCOMING_SHOWN || canConfirm(task))
   const hiddenUpcoming = upcoming.length - upcomingShown.length
+  // The launch train is not a wait: the trainee can choose it on the Line Map.
   const waitingOnTrainer = !isIdle && !isComplete && (
-    needsLaunchTrain
-    || openSteps.some(canConfirm)
+    openSteps.some(canConfirm)
     || (openSteps.length > 0 && openSteps.every((task) => task.mappedTaskId === 'completeScenario'))
   )
 
@@ -234,10 +251,22 @@ function ExercisePanel({
   // that completed the step (the steps already show it), so they are left out.
   const stepLabels = new Set(activeDefinition.tasks.map((task) => task.label))
   const traineeNames = new Set(session.trainees.map((trainee) => trainee.name))
+  // The trainee's refusals show as Refused, the same ones the Wrong count
+  // counts; the trainer's own refusals were shown to them when they happened.
   const activity = categoriseScenarioEvidence(session.evidenceLog)
-    .filter((evidence) => evidence.category !== 'trainer' || evidence.result === 'rejected')
+    .filter((evidence) => (evidence.result === 'rejected' ? isWrongAction(evidence) : evidence.category !== 'trainer'))
     .filter((evidence) => evidence.result === 'rejected' || !stepLabels.has(evidence.action))
     .slice(0, 14)
+  // "Train selected" names the train.
+  const activityLabel = (item: (typeof activity)[number]) => {
+    if (item.action !== 'Train selected') {
+      return item.action
+    }
+
+    const trainId = /\bTrain (\w+)/.exec(item.detail)?.[1] ?? targetTrainId
+
+    return trainId ? `Train ${trainId} selected` : item.action
+  }
   const launchTrainOptions = useMemo(() => (
     getEligibleLaunchScenarioTargetOptions(session).map((option) => ({
       label: `Train ${option.trainId} · Sch ${option.scheduleNumber} · SKG → ${option.destinationPoint}`,
@@ -248,6 +277,11 @@ function ExercisePanel({
     ? launchTrainChoice
     : launchTrainOptions[0]?.value ?? ''
   const otherExercise = exercises.find((item) => item.id !== exercise?.id)
+  // One trainee per exercise: Assign hides once one is in, and a move needs
+  // the other exercise to be free.
+  const exerciseFull = session.trainees.length > 0
+  const otherExerciseFree = otherExercise?.trainees.length === 0
+  const missingMonitors = occMonitors.filter((monitor) => !onlineMonitors.some((online) => online.role === monitor.role))
   // A trainee is in one exercise at a time: assigning one from the other
   // exercise moves them, so the list says where they are and lists them last.
   const exerciseOf = (traineeId: string) => exercises.find((item) => item.id !== exercise?.id && item.trainees.some((joined) => joined.id === traineeId))
@@ -291,7 +325,23 @@ function ExercisePanel({
   }
 
   const setScenarioRuntimeState = (state: 'PAUSE' | 'RESUME' | 'COMPLETE') => {
-    void dispatch({ state, type: 'SET_SCENARIO_STATE' })
+    void dispatch({ state, type: 'SET_SCENARIO_STATE' }).then((outcome) => {
+      if (state === 'COMPLETE' && outcome.accepted) {
+        setEndCue({ kind: 'completed' })
+      }
+    })
+  }
+
+  // Stop: a run with a trainee is kept in History as not completed.
+  const stopRun = () => {
+    const kept = runActive && session.trainees.length > 0
+    const runId = getRunId(getSessionId(session), session.sessionMeta.startedAt)
+
+    void dispatch({ type: 'RESET_SCENARIO' }).then((outcome) => {
+      if (kept && outcome.accepted) {
+        setEndCue({ kind: 'stopped', runId })
+      }
+    })
   }
 
   const confirmTask = (taskId: string, label: string) => {
@@ -333,7 +383,7 @@ function ExercisePanel({
                 <span className="trainer-exercise-trainee" key={trainee.email}>
                   <span className="trainer-exercise-trainee-name">{trainee.name}</span>
                   <span className="trainer-exercise-trainee-actions">
-                    {otherExercise && exercise && (
+                    {otherExercise && otherExerciseFree && exercise && (
                       <button
                         type="button"
                         className="is-quiet"
@@ -369,13 +419,19 @@ function ExercisePanel({
           </div>
           <div>
             <dt>Monitors</dt>
-            <dd className={onlineMonitors.length === occMonitors.length ? 'is-ok' : 'is-warn'}>
+            <dd
+              className={onlineMonitors.length === occMonitors.length ? 'is-ok' : 'is-warn'}
+              title={missingMonitors.length > 0 ? `Not open: ${missingMonitors.map((monitor) => monitor.label).join(', ')}` : undefined}
+            >
               {onlineMonitors.length}/{occMonitors.length}
+              {missingMonitors.length > 0 && missingMonitors.length < occMonitors.length && (
+                <small className="tc-missing">no {missingMonitors.map((monitor) => monitor.label).join(', ')}</small>
+              )}
             </dd>
           </div>
         </dl>
         <nav aria-label={`Exercise ${number} tools`}>
-          {exercise && assignable.length > 0 && (
+          {exercise && !exerciseFull && assignable.length > 0 && (
             <span className="trainer-exercise-assign">
               <SelectField
                 ariaLabel={`Trainee for Exercise ${number}`}
@@ -407,8 +463,16 @@ function ExercisePanel({
       {commandProblem && (
         <p className="trainer-console-notice is-warning" role="alert">{commandProblem}</p>
       )}
-      {notice.text && notice.tone === 'warning' && (
-        <p className="trainer-console-notice is-warning" role="status">{notice.text}</p>
+      {endCue && !commandProblem && (
+        <p className="trainer-console-notice is-success tc-end-cue" role="status">
+          <span>✓ Saved to History</span>
+          {endCue.kind === 'completed' && (
+            <button type="button" onClick={() => onOpenReport(sessionCode)}>Open Report</button>
+          )}
+          {endCue.kind === 'stopped' && endCue.runId && onOpenRun && (
+            <button type="button" onClick={() => onOpenRun(endCue.runId!)}>Add notes</button>
+          )}
+        </p>
       )}
 
       {runActive && session.trainees.length > 0 && !lineMapOpen && (
@@ -418,6 +482,11 @@ function ExercisePanel({
       <section className={`tc-run trainer-console-status is-${session.scenarioMode.toLowerCase()}`} aria-label="Scenario status">
         <div className="trainer-console-status-title">
           <span className="trainer-console-chip">{isIdle ? 'IDLE' : session.scenarioMode}</span>
+          {!isIdle && (
+            <span className={`trainer-console-chip tc-mode-chip is-${session.trainingMode.toLowerCase()}`} title="Training mode">
+              {session.trainingMode}
+            </span>
+          )}
           <div>
             <strong>{isIdle ? 'No scenario running' : activeDefinition.title}</strong>
             <small>{isIdle ? 'Choose a scenario below.' : subtitle}</small>
@@ -454,11 +523,11 @@ function ExercisePanel({
               onClick={() => (runActive
                 ? setConfirmRequest({
                     confirmLabel: 'Stop run',
-                    onConfirm: () => void dispatch({ type: 'RESET_SCENARIO' }),
+                    onConfirm: stopRun,
                     text: `The run ends now.${keptAsNotCompleted}`,
                     title: 'Stop the run?',
                   })
-                : void dispatch({ type: 'RESET_SCENARIO' }))}
+                : stopRun())}
             >
               Stop
             </button>
@@ -526,7 +595,7 @@ function ExercisePanel({
             <div className="trainer-console-field">
               <span>Mode</span>
               <div className="segmented is-inline" role="radiogroup" aria-label="Training mode">
-                {trainingModeOptions.map((option) => (
+                {offeredModeOptions.map((option) => (
                   <button
                     aria-checked={trainingMode === option.value}
                     className={trainingMode === option.value ? 'is-active' : undefined}
@@ -639,11 +708,11 @@ function ExercisePanel({
               <ul className="trainer-console-feed">
                 {activity.map((item) => (
                   <li className={`is-${item.result}`} key={item.id} title={item.detail || undefined}>
-                    <time>{item.time.replace(/:\d{2}(\s*[ap]m)?$/i, '$1')}</time>
+                    <time>{toClockTime(item.time)}</time>
                     <div>
                       {item.result === 'rejected'
                         ? <strong><em className="trainer-console-feed-tag">Refused</em>{item.detail || item.action}</strong>
-                        : <strong>{item.action}</strong>}
+                        : <strong>{activityLabel(item)}</strong>}
                       {item.actor && !traineeNames.has(item.actor) && <small>{item.actor}</small>}
                     </div>
                   </li>

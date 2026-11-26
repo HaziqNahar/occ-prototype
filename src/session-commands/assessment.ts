@@ -1,4 +1,4 @@
-import { createAssessmentMetrics } from '../sessionState'
+import { createAssessmentMetrics, getRunElapsedSeconds } from '../sessionState'
 import { scoreTrainingScenario } from '../training-scenarios/assessment'
 import type { AssessmentResult, OccAssessmentMetrics, OccSessionState, ScenarioTaskId } from '../types'
 
@@ -12,8 +12,11 @@ const RESULTS: Record<ReturnType<typeof scoreTrainingScenario>['result'], Assess
   PASS: 'PASS',
 }
 
-function getResponseSeconds(startedAt: string | undefined, completedAt: string) {
-  const elapsed = startedAt ? Math.round((Date.parse(completedAt) - Date.parse(startedAt)) / 1000) : 0
+// Paused time does not count towards a step's time.
+function getResponseSeconds(startedAt: string | undefined, completedAt: string, sessionMeta: OccSessionState['sessionMeta']) {
+  const elapsed = startedAt
+    ? Math.round(getRunElapsedSeconds(sessionMeta, Date.parse(completedAt), Date.parse(startedAt)))
+    : 0
 
   return Number.isFinite(elapsed) ? Math.max(0, elapsed) : 0
 }
@@ -44,7 +47,7 @@ export function updateAssessmentMetrics(
       return
     }
 
-    const responseSeconds = getResponseSeconds(startedAt, now)
+    const responseSeconds = getResponseSeconds(startedAt, now, after.sessionMeta)
     const status = responseSeconds <= task.thresholdSeconds ? 'ON_TIME' : 'LATE'
 
     tasks[taskId] = {

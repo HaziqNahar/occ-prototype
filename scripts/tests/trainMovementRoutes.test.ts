@@ -83,6 +83,12 @@ assert.equal(
       station: 'SKG',
       time: { hours: 0, minutes: 0, seconds: 0 },
     },
+    {
+      ...createLineMapRuntimeState(),
+      routeSegments: {
+        'route-r655-617-command': { segmentId: 'route-r655-617-command', status: 'SET', updatedAt: 1 },
+      },
+    },
   )
 
   assert.equal(decision.allowed, true)

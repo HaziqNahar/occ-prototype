@@ -10,6 +10,7 @@ import type {
   LineMapPlatformDoorState,
   LineMapRouteSegmentState,
   OccSessionState,
+  RouteControlMode,
   ScenarioNoticeTone,
   TimetableClockState,
   TimetableViewDirection,
@@ -120,6 +121,12 @@ export type SessionCommand =
   // The panel sends the train its dialog showed; without a station, the train given.
   | { command: TrainCommand; station?: string; trainId?: string; type: 'SCADA_TRAIN_COMMAND' }
   | { routeLabel: string; set: boolean; signalLabel: string; type: 'SIGNAL_ROUTE' }
+  | { fleet: boolean; routeLabel: string; signalLabel: string; type: 'SIGNAL_ROUTE_FLEET' }
+  | { scheduleNumber: string; trainId: string; trainNumber: string; type: 'PTI_INITIALISATION' }
+  // Station panel ROUTE → Routing mode → Central AUTO (OCCA) / Central MANUAL (OCCM), confirmed.
+  | { mode: RouteControlMode; panelCode: string; type: 'SET_ROUTE_MODE' }
+  // Acknowledge on a simulated scenario message (Withdrawal: CSO train clear).
+  | { messageId: string; type: 'SCENARIO_MESSAGE_ACK' }
   | {
       direction: TrainDirection
       // Set from the departure dialog: only scored while the destination task is open.

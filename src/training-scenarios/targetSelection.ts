@@ -4,8 +4,11 @@ import { getTrainingScenarioDefinition } from './definitions'
 import {
   revealTrainingScenarioTargetTrain,
   stageTrainLaunchScenarioAtSignal,
+  stageTrainWithdrawalScenarioAtPlatform,
   upsertScenarioWorkflowTrain,
 } from './runtimeState'
+import { getBaselineTrainState } from '../sessionState'
+import { clearTrainRecovery, startTrainRecovery } from './actionNeeded'
 import type {
   TrainingScenarioLaunchTargetOption,
   TrainingScenarioRuntimeEvent,
@@ -224,9 +227,10 @@ function bindTrainWithdrawalScenarioTargetForRuntimeEvent(
     }
   }
 
+  // Withdrawal step 1: the chosen train is at PGC NB, doors open, ends changed.
   return {
     allowed: true,
-    next: {
+    next: stageTrainWithdrawalScenarioAtPlatform({
       ...current,
       activeScenario: {
         ...current.activeScenario,
@@ -238,12 +242,16 @@ function bindTrainWithdrawalScenarioTargetForRuntimeEvent(
       },
       selectedTrainId: event.trainId,
       trains: revealTrainingScenarioTargetTrain(current.trains, event.trainId),
-    },
+    }, event.trainId),
   }
 }
 
+// Selecting the launch train again (opening its inspector, say) keeps what the
+// trainee has done to it; only a newly chosen train gets the start state.
 function bindTrainLaunchScenarioTarget(current: OccSessionState, trainId: string) {
   const signalStep = RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS[1]
+  const isNewTarget = current.activeScenario.targetTrainId !== trainId
+  const existingTrain = current.trains.find((train) => train.id === trainId)
   const trains = upsertScenarioWorkflowTrain(
     current.trains,
     trainId,
@@ -251,14 +259,33 @@ function bindTrainLaunchScenarioTarget(current: OccSessionState, trainId: string
     {
       direction: 'right',
       isMoving: false,
+      // Launch step 3: the train arrives at RT1 in Depot Movement.
+      readinessMode: isNewTarget ? 'DEPOT_MOVEMENT' : existingTrain?.readinessMode,
       service: 'NB',
       status: 'WAIT',
     },
-  ).map((train) => (
-    train.id === trainId
-      ? { ...train, timetablePlayback: false }
-      : train
-  ))
+  ).map((train) => {
+    // A launch train swapped for another before launch goes back to its roster state.
+    if (isNewTarget && train.id === current.activeScenario.targetTrainId) {
+      const baselineTrain = getBaselineTrainState(current.timetableName, train.id)
+
+      return clearTrainRecovery({
+        ...train,
+        readinessMode: baselineTrain?.readinessMode ?? 'MAINLINE_SERVICE',
+        scheduleNumber: baselineTrain?.scheduleNumber,
+        trainNumber: baselineTrain?.trainNumber ?? train.id,
+      })
+    }
+
+    if (train.id !== trainId) {
+      return train
+    }
+
+    // Launch step 3: train number 0, schedule number 0, Action Needed YES.
+    return isNewTarget
+      ? startTrainRecovery({ ...train, scheduleNumber: '0', timetablePlayback: false, trainNumber: '0' })
+      : { ...train, timetablePlayback: false }
+  })
 
   return {
     ...current,

@@ -1,5 +1,6 @@
 import type {
   TrainingScenarioDefinition,
+  TrainingScenarioProcedureStep,
   TrainingScenarioTaskDefinition,
   TrainingScenarioWorkflowAction,
   TrainingScenarioWorkflowDefinition,
@@ -79,6 +80,40 @@ function serviceDisruptionDefinition(pattern: DisruptionPattern): TrainingScenar
   }
 }
 
+// Building blocks for Train Launch and Train Withdrawal: one checklist step per
+// step of the client's procedure document (procedure.ts completes them).
+// Scoring: each trainee action step has the same weight; with the trainer's
+// Review step they add up to 100. Observe steps (the simulator does them) and
+// the step that gives the train (trainer assign / timetable row) carry no weight.
+const TRAIN_CONTROL = 'Line Map Train Control'
+const LAUNCH_ACTION_STEPS = 9
+const LAUNCH_ACTION_WEIGHT = 10
+const WITHDRAWAL_ACTION_STEPS = 11
+const WITHDRAWAL_ACTION_WEIGHT = 8
+
+function trainerAssignTask(id: string, label: string): TrainingScenarioTaskDefinition {
+  return { id, label, monitor: 'IOS', procedure: { on: { type: 'TRAIN_ASSIGNED' } }, runtimeOnly: true, weight: 0 }
+}
+
+function actionTask(
+  id: string,
+  label: string,
+  monitor: string,
+  weight: number,
+  procedure: TrainingScenarioProcedureStep,
+  critical = false,
+): TrainingScenarioTaskDefinition {
+  return { ...(critical ? { critical } : {}), id, label, monitor, procedure, runtimeOnly: true, weight }
+}
+
+function observeTask(id: string, label: string, procedure: TrainingScenarioProcedureStep): TrainingScenarioTaskDefinition {
+  return { id, label, monitor: 'Monitor 02 Line Map', procedure, runtimeOnly: true, weight: 0 }
+}
+
+function reviewTask(id: string, label: string, weight: number): TrainingScenarioTaskDefinition {
+  return { id, label, mappedTaskId: 'completeScenario', monitor: 'IOS', weight }
+}
+
 export const idleTrainingScenarioDefinition: TrainingScenarioDefinition = {
   defaultTargetTrainId: '317',
   duration: '00:00',
@@ -92,128 +127,134 @@ export const idleTrainingScenarioDefinition: TrainingScenarioDefinition = {
 }
 
 export const trainingScenarioDefinitions: readonly TrainingScenarioDefinition[] = [
+  // Client document "OCC Sims Scenario 1&2": Train Launch – Manually &
+  // According to Train Timetable, steps 1-13. One checklist step per
+  // procedure step, after the trainer's step that puts the train at RT1.
   {
+    armNotice: 'Train at RT1. Launch it manually according to the train timetable.',
     defaultTargetTrainId: '306',
     duration: '06:00',
     id: 'train-launch',
     incident: 'Train launch',
     kind: 'TRAIN_LAUNCH',
-    objective: 'Launch a train from the RT depot into live mainline service while timetable traffic continues.',
-    target: 'RT1 / RT2 launch to SKG timetable service',
+    objective: 'Launch the train at RT1 manually according to the train timetable, to SKG NB.',
+    target: 'RT1 to SKG NB',
     title: 'Train Launch',
     tasks: [
-      {
-        id: 'select-launch-train',
-        label: 'Select train to launch',
-        mappedTaskId: 'selectTrain',
-        monitor: 'Monitor 03 Timetable',
-        weight: 15,
-      },
-      {
-        critical: true,
-        evidenceKeywords: ['route', 'launch'],
-        id: 'set-launch-route',
-        label: 'Set launch route from depot to SKG',
-        mappedTaskId: 'setRoute',
-        monitor: 'Line Map',
-        weight: 30,
-      },
-      {
-        evidenceKeywords: ['dispatch', 'departure'],
-        id: 'dispatch-launch-train',
-        label: 'Dispatch launch train',
-        mappedTaskId: 'dispatchTrain',
-        monitor: 'Line Map',
-        weight: 35,
-      },
-      {
-        id: 'review-launch-outcome',
-        label: 'Review final launch state',
-        mappedTaskId: 'completeScenario',
-        monitor: 'IOS',
-        weight: 20,
-      },
+      trainerAssignTask('assign-launch-train', 'Assign the launch train at RT1'),
+      actionTask('launch-refer-timetable', 'Refer to the Train Service information from Train Timetable', 'Monitor 03 Timetable', LAUNCH_ACTION_WEIGHT, {
+        on: { type: 'TIMETABLE_ROW_SELECTED' },
+      }),
+      observeTask('launch-arrived-rt1', 'Train arrived at RT1', { on: { type: 'AT_RT1' } }),
+      actionTask('launch-open-inspector', 'Open train inspector panel to check status of train', 'Monitor 02 Line Map', LAUNCH_ACTION_WEIGHT, {
+        on: { type: 'INSPECTOR_OPENED' },
+      }),
+      actionTask('launch-readiness-mainline', 'Change Train Readiness Mode to "Mainline service"', TRAIN_CONTROL, LAUNCH_ACTION_WEIGHT, {
+        on: { mode: 'MAINLINE_SERVICE', type: 'READINESS_SET' },
+      }),
+      actionTask('launch-pti', 'Input Train Service & Schedule number according to Train Timetable via "PTI Initialisation"', TRAIN_CONTROL, LAUNCH_ACTION_WEIGHT, {
+        on: { type: 'PTI_INITIALISED' },
+      }),
+      actionTask('launch-routing-skg', 'Set "Routing" mode at SKG from "Auto (OCCA)" to "Manual (OCCM)"', 'Monitor 02 Line Map', LAUNCH_ACTION_WEIGHT, {
+        on: { mode: 'OCCM', station: 'SKG', type: 'ROUTING_MODE_SET' },
+      }),
+      actionTask('launch-unfleet-r613', 'UNFLEET route from Signal S613 (before SKG NB) to S617 (at SKG NB)', 'Monitor 02 Line Map', LAUNCH_ACTION_WEIGHT, {
+        on: { routeLabel: 'Route R613_617', type: 'ROUTE_UNFLEETED' },
+      }),
+      actionTask('launch-unset-r613', 'UNSET route from Signal S613 (before SKG NB) to S617 (at SKG NB)', 'Monitor 02 Line Map', LAUNCH_ACTION_WEIGHT, {
+        on: { routeLabel: 'Route R613_617', type: 'ROUTE_UNSET' },
+      }),
+      actionTask('launch-set-r655', 'Set route from Signal S655 (at RT1) to S617 (at SKG NB)', 'Monitor 02 Line Map', LAUNCH_ACTION_WEIGHT, {
+        on: { routeLabel: 'Route R655_617', type: 'ROUTE_SET' },
+      }, true),
+      actionTask('launch-issue-times', 'Issue Arrival & Departure Time', TRAIN_CONTROL, LAUNCH_ACTION_WEIGHT, {
+        on: { type: 'TIMES_ISSUED' },
+      }, true),
+      observeTask('launch-action-needed-no', 'Check Train information page, "Action Needed" from "YES" changed to "NO"', {
+        after: 'launch-issue-times',
+        on: { type: 'ACTION_NEEDED_CLEARED' },
+      }),
+      observeTask('launch-departs-rt1', 'Train departs from RT1 to SKG NB', {
+        after: 'launch-issue-times',
+        on: { type: 'DEPARTED' },
+      }),
+      observeTask('launch-route-normalised', 'Observe route from S655 to S617 normalised', {
+        after: 'launch-departs-rt1',
+        on: { type: 'STOPPED_AT_SKG_NB' },
+      }),
+      reviewTask('review-launch-outcome', 'Review final launch state', 100 - LAUNCH_ACTION_STEPS * LAUNCH_ACTION_WEIGHT),
     ],
   },
+  // Client document "OCC Sims Scenario 1&2": Train Withdrawal – Manually,
+  // steps 1-15, after the step that chooses the train.
   {
+    armNotice: 'Train arrived at PGC NB. Withdraw it manually to the depot.',
     defaultTargetTrainId: '312',
     duration: '07:00',
     id: 'train-withdrawal',
     incident: 'Train withdrawal',
     kind: 'TRAIN_WITHDRAWAL',
-    objective: 'Withdraw a live timetable train from mainline service to RT depot without stopping other services.',
-    target: 'Mainline train to RT depot endpoint',
+    objective: 'Withdraw the train at PGC NB manually to the depot.',
+    target: 'PGC NB to the depot',
     title: 'Train Withdrawal',
     tasks: [
-      {
-        id: 'select-withdrawal-train',
-        label: 'Select train to withdraw',
-        mappedTaskId: 'selectTrain',
-        monitor: 'Monitor 03 Timetable',
-        weight: 10,
-      },
-      {
-        critical: true,
-        evidenceKeywords: ['route'],
-        id: 'set-withdrawal-route',
-        label: 'Set route to last station hold path',
-        mappedTaskId: 'setRoute',
-        monitor: 'Line Map',
-        runtimeOnly: true,
-        weight: 15,
-      },
-      {
-        critical: true,
-        evidenceKeywords: ['arrival time', 'skg', 'skgs', 'destination'],
-        id: 'declare-last-station-destination',
-        label: 'Declare SKG / SKGS destination in Arrival Time',
-        monitor: 'Line Map Train Control',
-        runtimeOnly: true,
-        weight: 15,
-      },
-      {
-        critical: true,
-        evidenceKeywords: ['departure time', 's608', 'last station'],
-        id: 'move-to-s608-hold',
-        label: 'Apply Departure Time to move to S608 hold',
-        monitor: 'Line Map Train Control',
-        runtimeOnly: true,
-        weight: 15,
-      },
-      {
-        critical: true,
-        evidenceKeywords: ['arrival time', 'ned', 'rt2d', 'destination'],
-        id: 'declare-depot-destination',
-        label: 'Declare NED / RT2D depot destination in Arrival Time',
-        monitor: 'Line Map Train Control',
-        runtimeOnly: true,
-        weight: 15,
-      },
-      {
-        critical: true,
-        evidenceKeywords: ['departure time', 'depot', 'depart'],
-        id: 'trigger-withdrawal-movement',
-        label: 'Apply Departure Time to move to RT2 depot',
-        mappedTaskId: 'dispatchTrain',
-        monitor: 'Line Map Train Control',
-        runtimeOnly: true,
-        weight: 15,
-      },
-      {
-        evidenceKeywords: ['depot endpoint', 'reached depot', 'endpoint'],
-        id: 'verify-depot-endpoint',
-        label: 'Verify train reaches depot endpoint',
-        monitor: 'Line Map',
-        runtimeOnly: true,
-        weight: 10,
-      },
-      {
-        id: 'review-withdrawal-outcome',
-        label: 'Review final withdrawal state',
-        mappedTaskId: 'completeScenario',
-        monitor: 'IOS',
-        weight: 5,
-      },
+      // No console assign for a withdrawal: the train is chosen from the timetable.
+      { id: 'assign-withdrawal-train', label: 'Select the train to withdraw', monitor: 'Monitor 03 Timetable', procedure: { on: { type: 'TRAIN_ASSIGNED' } }, runtimeOnly: true, weight: 0 },
+      observeTask('withdrawal-arrived-pgc', 'Train arrived at PGC NB platform, doors opened', {
+        on: { station: 'PGC', type: 'AT_PLATFORM_NB' },
+      }),
+      actionTask('withdrawal-readiness-off-service', 'Open train window and change the Train Readiness Mode to "Mainline Off Service"', TRAIN_CONTROL, WITHDRAWAL_ACTION_WEIGHT, {
+        on: { mode: 'MAINLINE_OFF_SERVICE', type: 'READINESS_SET' },
+      }),
+      observeTask('withdrawal-doors-closed', 'Observe train doors closed', {
+        after: 'withdrawal-readiness-off-service',
+        on: { type: 'DOORS_CLOSED' },
+      }),
+      actionTask('withdrawal-remove-itama', 'Remove the ITAMA', TRAIN_CONTROL, WITHDRAWAL_ACTION_WEIGHT, {
+        on: { status: 'NOT_GRANTED', type: 'ITAMA_SET' },
+      }),
+      actionTask('withdrawal-cso-train-clear', 'CSO onboard declared train clear completed: Acknowledge', 'Monitor 02 Line Map', WITHDRAWAL_ACTION_WEIGHT, {
+        after: 'withdrawal-remove-itama',
+        on: {
+          from: 'CSO',
+          text: 'CSO onboard declared train clear completed, and the train is ready to be sent back to Depot.',
+          type: 'MESSAGE_ACKNOWLEDGED',
+        },
+      }),
+      actionTask('withdrawal-routing-pgc', 'Set "Routing" mode at PGC from "Auto (OCCA)" to "Manual (OCCM)"', 'Monitor 02 Line Map', WITHDRAWAL_ACTION_WEIGHT, {
+        on: { mode: 'OCCM', station: 'PGC', type: 'ROUTING_MODE_SET' },
+      }),
+      actionTask('withdrawal-set-r1104', 'Set route from Signal S1104 (PGC NB) to S704 (near PGL SB)', 'Monitor 02 Line Map', WITHDRAWAL_ACTION_WEIGHT, {
+        on: { routeLabel: 'Route R1104_704', type: 'ROUTE_SET' },
+      }, true),
+      actionTask('withdrawal-routing-skg', 'Set "Routing" mode at SKG from "Auto (OCCA)" to "Manual (OCCM)"', 'Monitor 02 Line Map', WITHDRAWAL_ACTION_WEIGHT, {
+        on: { mode: 'OCCM', station: 'SKG', type: 'ROUTING_MODE_SET' },
+      }),
+      actionTask('withdrawal-unfleet-r608', 'UNFLEET route from Signal S608 (SKG SB) to S600 (BGK SB)', 'Monitor 02 Line Map', WITHDRAWAL_ACTION_WEIGHT, {
+        on: { routeLabel: 'Route R608_600', type: 'ROUTE_UNFLEETED' },
+      }),
+      actionTask('withdrawal-unset-r608', 'UNSET route from Signal S608 (SKG SB) to S600 (BGK SB)', 'Monitor 02 Line Map', WITHDRAWAL_ACTION_WEIGHT, {
+        on: { routeLabel: 'Route R608_600', type: 'ROUTE_UNSET' },
+      }),
+      actionTask('withdrawal-set-r608-803', 'SET route from Signal S608 (SKG SB) to S803 (Depot)', 'Monitor 02 Line Map', WITHDRAWAL_ACTION_WEIGHT, {
+        on: { routeLabel: 'Route R608_803', type: 'ROUTE_SET' },
+      }, true),
+      actionTask('withdrawal-grant-itama', 'Grant the ITAMA', TRAIN_CONTROL, WITHDRAWAL_ACTION_WEIGHT, {
+        after: 'withdrawal-remove-itama',
+        on: { status: 'GRANTED', type: 'ITAMA_SET' },
+      }),
+      actionTask('withdrawal-issue-times', 'Issue Arrival & Departure Time', TRAIN_CONTROL, WITHDRAWAL_ACTION_WEIGHT, {
+        after: 'withdrawal-grant-itama',
+        on: { type: 'TIMES_ISSUED' },
+      }, true),
+      observeTask('withdrawal-action-needed-no', 'Check Train information page, "Action Needed" from "YES" changed to "NO"', {
+        after: 'withdrawal-issue-times',
+        on: { type: 'ACTION_NEEDED_CLEARED' },
+      }),
+      observeTask('withdrawal-departs-depot', 'Train departs from PGC NB to Depot', {
+        on: { type: 'DEPOT_REACHED' },
+      }),
+      reviewTask('review-withdrawal-outcome', 'Review final withdrawal state', 100 - WITHDRAWAL_ACTION_STEPS * WITHDRAWAL_ACTION_WEIGHT),
     ],
   },
   {
@@ -582,48 +623,6 @@ export const launchRoutePathIds = new Set([
 ])
 
 export const trainingScenarioWorkflowDefinitions: Record<TrainingScenarioWorkflowAction, TrainingScenarioWorkflowDefinition> = {
-  PREPARE_LAUNCH_ROUTE: {
-    kind: 'TRAIN_LAUNCH',
-    lineMapAction: 'PREPARE_LAUNCH_ROUTE',
-    message: 'Launch route R655_617 prepared from RT1/S655 into SKG mainline.',
-    taskIds: ['select-launch-train', 'set-launch-route'],
-    value: 'LAUNCH ROUTE',
-  },
-  DISPATCH_LAUNCH: {
-    kind: 'TRAIN_LAUNCH',
-    lineMapAction: 'DISPATCH_LAUNCH',
-    message: 'Launch train dispatched into timetable mainline service.',
-    taskIds: ['dispatch-launch-train'],
-    value: 'LAUNCH DISPATCH',
-  },
-  VERIFY_LAUNCH_MAINLINE: {
-    kind: 'TRAIN_LAUNCH',
-    lineMapAction: 'VERIFY_LAUNCH_MAINLINE',
-    message: 'Launch train verified on SKG mainline service. Scenario complete.',
-    taskIds: ['review-launch-outcome'],
-    value: 'LAUNCH COMPLETE',
-  },
-  DECLARE_WITHDRAWAL_DESTINATION: {
-    kind: 'TRAIN_WITHDRAWAL',
-    lineMapAction: 'DECLARE_WITHDRAWAL_DESTINATION',
-    message: 'Withdrawal destination declared in Arrival Time.',
-    taskIds: ['declare-last-station-destination', 'declare-depot-destination'],
-    value: 'WITHDRAW DEST',
-  },
-  TRIGGER_WITHDRAWAL_MOVEMENT: {
-    kind: 'TRAIN_WITHDRAWAL',
-    lineMapAction: 'TRIGGER_WITHDRAWAL_MOVEMENT',
-    message: 'Withdrawal departure time applied and movement triggered.',
-    taskIds: ['move-to-s608-hold', 'trigger-withdrawal-movement'],
-    value: 'WITHDRAW DEPART',
-  },
-  VERIFY_WITHDRAWAL_ENDPOINT: {
-    kind: 'TRAIN_WITHDRAWAL',
-    lineMapAction: 'VERIFY_WITHDRAWAL_ENDPOINT',
-    message: 'Withdrawal train verified at depot endpoint. Scenario complete.',
-    taskIds: ['verify-depot-endpoint', 'review-withdrawal-outcome'],
-    value: 'DEPOT ENDPOINT',
-  },
   INJECT_DOOR_FAULT: {
     kind: 'DOOR_FAULT',
     lineMapAction: 'INJECT_DOOR_FAULT',

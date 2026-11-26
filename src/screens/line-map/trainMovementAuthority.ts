@@ -20,6 +20,8 @@ import {
   getManualLineMapRoutePathStateStepIndex,
 } from './lineMapRoutePaths'
 import type { ManualLineMapRoutePathDefinition, ManualRouteDestinationKind } from './lineMapRoutePaths'
+import { getDefinedSignalRoutesByLabels } from './routeDefinitions'
+import type { SignalRouteDefinition } from './routeDefinitions'
 
 export type TrainMovementAuthorityDecision = {
   allowed: true
@@ -82,10 +84,25 @@ export function resolveTrainMovementAuthority(
     }
   }
 
-  if (routePath.requiresStartAtFirstStep && getVisibleTrainRouteStepIndex(train, routePath.movementRouteSteps) !== 0) {
+  if (routePath.requiresTrainOnPath && getVisibleTrainRouteStepIndex(train, routePath.movementRouteSteps) === undefined) {
     return {
       allowed: false,
-      reason: `Train ${trainId} must be waiting at S608 before it can move to NED / RT2D.`,
+      reason: `Train ${trainId} departure rejected. The train must be at PGC NB to move to NED / RT2D.`,
+    }
+  }
+
+  // A manual movement needs every route ahead of the train that the trainee
+  // sets (not the fleeted ones) set first, so the train never passes a signal
+  // whose route is not set: Withdrawal refuses the departure until R1104_704
+  // and R608_803 are both set. The closest path above only names the signals;
+  // it never authorises.
+  const unsetRouteAhead = getManualRoutePathRoutesAhead(train, routePath)
+    .find((route) => !isSignalRouteSet(route, lineMap))
+
+  if (unsetRouteAhead) {
+    return {
+      allowed: false,
+      reason: `Train ${trainId} departure rejected. Set the route from ${unsetRouteAhead.signalLabel} first.`,
     }
   }
 
@@ -164,7 +181,13 @@ function getSetManualLineMapRoutePath(
     return undefined
   }
 
-  return setRoutePaths.reduce((best, entry) => {
+  // Prefer a path whose routes ahead of the train are set: that is the one the
+  // train can take.
+  const readyRoutePaths = setRoutePaths.filter((entry) => (
+    getManualRoutePathRoutesAhead(train, entry.routePath).every((route) => isSignalRouteSet(route, lineMap))
+  ))
+
+  return (readyRoutePaths.length > 0 ? readyRoutePaths : setRoutePaths).reduce((best, entry) => {
     if (entry.latestSetRouteUpdatedAt > best.latestSetRouteUpdatedAt) {
       return entry
     }
@@ -186,6 +209,35 @@ function getSetManualLineMapRoutePath(
 
     return best
   }).routePath
+}
+
+// The routes the train will still enter on a path, in order, leaving out the
+// fleeted ones: the route holding each step ahead of the train.
+function getManualRoutePathRoutesAhead(
+  train: TrainState | undefined,
+  routePath: ManualLineMapRoutePathDefinition,
+): SignalRouteDefinition[] {
+  const steps = routePath.movementRouteSteps
+  const trainStepIndex = getVisibleTrainRouteStepIndex(train, steps)
+    ?? getClosestTrainRoutePointIndex(train, steps.map((step) => step.point))
+  const fleeted = new Set(routePath.fleetedRouteLabels ?? [])
+  const routes = getDefinedSignalRoutesByLabels(routePath.routeLabels)
+    .filter((route) => !fleeted.has(route.routeLabel))
+  const routesAhead: SignalRouteDefinition[] = []
+
+  steps.slice(trainStepIndex + 1).forEach((step) => {
+    const route = routes.find((item) => item.realSegmentIds.includes(step.segmentId))
+
+    if (route && !routesAhead.includes(route)) {
+      routesAhead.push(route)
+    }
+  })
+
+  return routesAhead
+}
+
+function isSignalRouteSet(route: SignalRouteDefinition, lineMap: LineMapRuntimeState | undefined) {
+  return route.commandStateSegmentIds.some((segmentId) => lineMap?.routeSegments[segmentId]?.status === 'SET')
 }
 
 function getManualRoutePathDistance(

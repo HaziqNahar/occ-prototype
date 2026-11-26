@@ -2,7 +2,9 @@ import type {
   AlarmSummaryRow,
   MonitorAlarmRow,
   OccSessionState,
+  RouteControlMode,
   ScenarioTaskId,
+  TrainReadinessMode,
 } from '../types'
 
 export type TrainingScenarioKind =
@@ -27,8 +29,45 @@ export type TrainingScenarioTaskDefinition = {
   label: string
   mappedTaskId?: ScenarioTaskId
   monitor: string
+  // A step of the client's procedure document (Train Launch, Train Withdrawal):
+  // what completes it, and the step that must be done first (procedure.ts).
+  procedure?: TrainingScenarioProcedureStep
   runtimeOnly?: boolean
   weight: number
+}
+
+// What completes a procedure step. Command steps complete on the trainee's
+// command for the scenario train; observe steps complete by themselves when
+// the simulator reaches that state.
+export type TrainingScenarioProcedureTrigger =
+  // The scenario train is chosen (the trainer assigns it, or its timetable row is clicked).
+  | { type: 'TRAIN_ASSIGNED' }
+  | { type: 'TIMETABLE_ROW_SELECTED' }
+  | { type: 'INSPECTOR_OPENED' }
+  | { mode: TrainReadinessMode; type: 'READINESS_SET' }
+  | { type: 'PTI_INITIALISED' }
+  | { mode: RouteControlMode; station: string; type: 'ROUTING_MODE_SET' }
+  | { routeLabel: string; type: 'ROUTE_UNFLEETED' }
+  | { routeLabel: string; type: 'ROUTE_UNSET' }
+  | { routeLabel: string; type: 'ROUTE_SET' }
+  | { status: 'GRANTED' | 'NOT_GRANTED'; type: 'ITAMA_SET' }
+  // A simulated message the trainee acknowledges (Withdrawal step 5).
+  | { from: string; text: string; type: 'MESSAGE_ACKNOWLEDGED' }
+  // An Arrival Time and a Departure Time issued for the train after the step before.
+  | { type: 'TIMES_ISSUED' }
+  | { type: 'DEPOT_REACHED' }
+  // Observe steps.
+  | { type: 'AT_RT1' }
+  | { station: string; type: 'AT_PLATFORM_NB' }
+  | { type: 'DOORS_CLOSED' }
+  | { type: 'ACTION_NEEDED_CLEARED' }
+  | { type: 'DEPARTED' }
+  | { type: 'STOPPED_AT_SKG_NB' }
+
+export type TrainingScenarioProcedureStep = {
+  // Task id of the step that must be complete first.
+  after?: string
+  on: TrainingScenarioProcedureTrigger
 }
 
 // The incident raised on the GWS when a fault scenario is armed.
@@ -80,13 +119,9 @@ export type TrainingScenarioLaunchTargetOption = {
   trainId: string
 }
 
+// Trainer shortcuts. The Launch and Withdrawal ones were retired when those
+// scenarios got one checklist step per procedure step.
 export type TrainingScenarioWorkflowAction =
-  | 'PREPARE_LAUNCH_ROUTE'
-  | 'DISPATCH_LAUNCH'
-  | 'VERIFY_LAUNCH_MAINLINE'
-  | 'DECLARE_WITHDRAWAL_DESTINATION'
-  | 'TRIGGER_WITHDRAWAL_MOVEMENT'
-  | 'VERIFY_WITHDRAWAL_ENDPOINT'
   | 'INJECT_DOOR_FAULT'
   | 'ACKNOWLEDGE_DOOR_FAULT'
   | 'APPLY_DOOR_FAULT_PROCEDURE'
@@ -99,6 +134,13 @@ export type TrainingScenarioRuntimeEvent =
   | { platformSiding: string; source: string; station: string; trainId: string; type: 'ARRIVAL_DESTINATION_SET' }
   | { routeLabel?: string; source: string; trainId: string; type: 'DEPARTURE_TIME_CONFIRMED' }
   | { routeLabel: string; source: string; trainId: string; type: 'DEPOT_ENDPOINT_REACHED' }
+  // Train Launch step 13: the launch train stopped at SKG NB (platform 'SKG NB')
+  // with its doors open, and R655_617 normalised behind it.
+  | { platform: string; routeLabel: string; source: string; trainId: string; type: 'TRAIN_STOPPED_AT_PLATFORM' }
+  | { routeLabel: string; source: string; trainId: string; type: 'ROUTE_NORMALISED' }
+  // Train Withdrawal step 3: Mainline Off Service closes the doors (shown
+  // CLOSED/LOCKED after a short delay).
+  | { source: string; trainId: string; type: 'SALOON_DOORS_CLOSED' }
   | { source: string; trainId: string; type: 'ALARM_ACKNOWLEDGED' }
   | { source: string; trainId: string; type: 'TRAIN_HOLD_APPLIED' }
   | { commandLabel: string; source: string; summaryStatus: string; trainId: string; type: 'DOOR_COMMAND_CONFIRMED' }

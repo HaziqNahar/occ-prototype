@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { getDisplayNameProblem, getPasswordProblem, getUsernameProblem, PASSWORD_MIN_LENGTH } from '../accounts'
 import AppShell from '../components/AppShell'
+import ConfirmDialog from '../components/ConfirmDialog'
+import type { ConfirmRequest } from '../components/ConfirmDialog'
 import EmptyState from '../components/EmptyState'
 import SidePanel from '../components/SidePanel'
 import { SkeletonRows } from '../components/Skeleton'
@@ -31,6 +33,8 @@ function PeopleScreen({ onNavigate, onSignedOut, onSignOut, user }: PeopleScreen
   const [panelError, setPanelError] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
+  // Switching an account off asks first; switching it on does not.
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null)
 
   const openPanel = (next: typeof panel) => {
     setPanel(next)
@@ -225,10 +229,24 @@ function PeopleScreen({ onNavigate, onSignedOut, onSignOut, user }: PeopleScreen
                     {person.id !== user.id && (
                       <button
                         type="button"
-                        onClick={() => void run(
-                          () => authApi.updateUser(person.id, { disabled: !person.disabled }),
-                          `${person.name} ${person.disabled ? 'switched on' : 'switched off'}.`,
-                        )}
+                        onClick={() => {
+                          const toggle = () => void run(
+                            () => authApi.updateUser(person.id, { disabled: !person.disabled }),
+                            `${person.name} ${person.disabled ? 'switched on' : 'switched off'}.`,
+                          )
+
+                          if (person.disabled) {
+                            toggle()
+                            return
+                          }
+
+                          setConfirmRequest({
+                            confirmLabel: 'Switch off',
+                            onConfirm: toggle,
+                            text: `${person.name} can no longer sign in. Their past runs stay.`,
+                            title: `Switch off ${person.name}?`,
+                          })
+                        }}
                       >
                         {person.disabled ? 'Switch on' : 'Switch off'}
                       </button>
@@ -259,6 +277,8 @@ function PeopleScreen({ onNavigate, onSignedOut, onSignOut, user }: PeopleScreen
           />
         )}
       </section>
+
+      {confirmRequest && <ConfirmDialog onCancel={() => setConfirmRequest(null)} request={confirmRequest} />}
     </AppShell>
   )
 }

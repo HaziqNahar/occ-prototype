@@ -24,7 +24,8 @@ function TrainTimeDialog({
   train,
 }: {
   kind: 'arrival' | 'departure'
-  onApply: (message: string, selection: TrainTimeSelection) => void
+  // Returns false when the arrival was refused as a wrong choice (its alert shows).
+  onApply: (message: string, selection: TrainTimeSelection) => boolean | void
   onConfirmDeparture?: (selection: TrainTimeSelection) => TrainDepartureCommandResult
   onClose: () => void
   train: TrainState
@@ -230,7 +231,12 @@ function TrainTimeDialog({
       }
     }
 
-    onApply(nextStatus, selection)
+    // A refused wrong choice: no "Command successful", and this dialog stays as it was.
+    if (onApply(nextStatus, selection) === false) {
+      setTimeConfirmationCommand(null)
+      return
+    }
+
     setTimeConfirmationCommand(null)
     onClose()
   }

@@ -1,17 +1,14 @@
 import {
   PGC_TO_SKG_MAINLINE_ROUTE_STEPS,
-  PGC_TO_S608_HOLD_UPPER_ROUTE_STEPS,
   PGL_TO_SKG_MAINLINE_ROUTE_STEPS,
+  PGC_TO_RT2_DEPOT_ROUTE_STEPS,
   PGC_TO_RT2_DEPOT_TIMETABLE_ROUTE_STEPS,
   RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS,
-  S1104_TO_S608_HOLD_ROUTE_STEPS,
-  S702_TO_S608_HOLD_ROUTE_STEPS,
   SKG_TO_PGC_MAINLINE_ROUTE_STEPS,
   SKG_TIMETABLE_LAUNCH_PLATFORM_STEP_INDEX,
   SKG_TO_PGL_MAINLINE_ROUTE_STEPS,
   SKG_TO_PGC_TIMETABLE_ROUTE_STEPS,
   SKG_TO_PGL_TIMETABLE_ROUTE_STEPS,
-  TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS,
 } from './trainMovementRoutes'
 import type { TrainRouteAnimationStep } from './trainMovementRoutes'
 import type { TrainDirection } from '../../types'
@@ -26,10 +23,14 @@ export type ManualLineMapRoutePathDefinition = {
   destinationKind: ManualRouteDestinationKind
   direction?: TrainDirection
   excludedTrainIds?: readonly string[]
+  // Routes on the path that count as set (the fleeted pre-condition): a
+  // departure never asks the trainee to set them.
+  fleetedRouteLabels?: readonly string[]
   id: string
   movementRouteSteps: readonly TrainRouteAnimationStep[]
   owner: 'manual'
-  requiresStartAtFirstStep?: boolean
+  // The train must already stand on the path; it is never moved onto it.
+  requiresTrainOnPath?: boolean
   routeLabel: string
   routeLabels: readonly string[]
   routeModePanelCodes: readonly string[]
@@ -110,19 +111,32 @@ const SIGNAL_ROUTE_PANEL_CODES: Partial<Record<string, 'SKG' | 'PGL' | 'PGC'>> =
   S1105: 'PGC',
 }
 
+// Train Withdrawal (client document steps 7, 11 and 13-15): one Arrival
+// NED / RT2D plus Departure takes the train from PGC NB to the RT2 depot. The
+// trainee sets R1104_704 and R608_803; the routes between them are part of the
+// fleeted pre-condition ("All respective routes are FLEET"), so they count as
+// set and are never asked for.
+const PGC_NB_TO_RT2_DEPOT_ROUTE_LABELS = [
+  'Route R1104_704',
+  'Route R704_700',
+  'Route R700_608',
+  'Route R608_803',
+] as const
+
 export const MANUAL_LINE_MAP_ROUTE_PATH_DEFINITIONS: readonly ManualLineMapRoutePathDefinition[] = [
   {
     destinationKind: 'RT2_DEPOT',
-    id: 'manual-s608-to-rt2-depot',
-    movementRouteSteps: TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS,
+    fleetedRouteLabels: ['Route R704_700', 'Route R700_608'],
+    id: 'manual-pgc-nb-to-rt2-depot',
+    movementRouteSteps: PGC_TO_RT2_DEPOT_ROUTE_STEPS,
     owner: 'manual',
-    requiresStartAtFirstStep: true,
-    routeLabel: 'Manual S608 hold to RT2 depot',
-    routeLabels: ['Route R608_803'],
-    routeModePanelCodes: getRouteModePanelCodesForRouteLabels(['Route R608_803']),
+    requiresTrainOnPath: true,
+    routeLabel: 'Manual PGC NB to RT2 depot',
+    routeLabels: PGC_NB_TO_RT2_DEPOT_ROUTE_LABELS,
+    routeModePanelCodes: getRouteModePanelCodesForRouteLabels(PGC_NB_TO_RT2_DEPOT_ROUTE_LABELS),
     stateRouteSteps: createRouteDefinitionBackedStateRouteSteps(
-      ['Route R608_803'],
-      TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS,
+      PGC_NB_TO_RT2_DEPOT_ROUTE_LABELS,
+      PGC_TO_RT2_DEPOT_ROUTE_STEPS,
     ),
   },
   {
@@ -138,76 +152,6 @@ export const MANUAL_LINE_MAP_ROUTE_PATH_DEFINITIONS: readonly ManualLineMapRoute
     stateRouteSteps: createRouteDefinitionBackedStateRouteSteps(
       ['Route R655_617'],
       RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS,
-    ),
-  },
-  {
-    destinationKind: 'SKG',
-    id: 'manual-upper-mainline-to-s608-hold',
-    movementRouteSteps: PGC_TO_S608_HOLD_UPPER_ROUTE_STEPS,
-    owner: 'manual',
-    routeLabel: 'Manual destination SKG/SKGS upper route to S608 hold',
-    routeLabels: [
-      'Route R1105_1107',
-      'Route R1101_1105',
-      'Route R707_1101',
-      'Route R705_707',
-      'Route R701_705',
-      'Route R619_701',
-      'Route R617_619',
-      'Route R613_621',
-    ],
-    routeModePanelCodes: getRouteModePanelCodesForRouteLabels([
-      'Route R1105_1107',
-      'Route R1101_1105',
-      'Route R707_1101',
-      'Route R705_707',
-      'Route R701_705',
-      'Route R619_701',
-      'Route R617_619',
-      'Route R613_621',
-    ]),
-    stateRouteSteps: createRouteDefinitionBackedStateRouteSteps(
-      [
-        'Route R1105_1107',
-        'Route R1101_1105',
-        'Route R707_1101',
-        'Route R705_707',
-        'Route R701_705',
-        'Route R619_701',
-        'Route R617_619',
-        'Route R613_621',
-      ],
-      PGC_TO_S608_HOLD_UPPER_ROUTE_STEPS,
-    ),
-  },
-  {
-    destinationKind: 'SKG',
-    id: 'manual-lower-mainline-to-s608-hold',
-    movementRouteSteps: S1104_TO_S608_HOLD_ROUTE_STEPS,
-    owner: 'manual',
-    routeLabel: 'Manual destination SKG/SKGS lower route to S608 hold',
-    routeLabels: ['Route R1104_704', 'Route R704_700', 'Route R700_608'],
-    routeModePanelCodes: getRouteModePanelCodesForRouteLabels([
-      'Route R1104_704',
-      'Route R704_700',
-      'Route R700_608',
-    ]),
-    stateRouteSteps: createRouteDefinitionBackedStateRouteSteps(
-      ['Route R1104_704', 'Route R704_700', 'Route R700_608'],
-      S1104_TO_S608_HOLD_ROUTE_STEPS,
-    ),
-  },
-  {
-    destinationKind: 'SKG',
-    id: 'manual-s702-to-s608-hold',
-    movementRouteSteps: S702_TO_S608_HOLD_ROUTE_STEPS,
-    owner: 'manual',
-    routeLabel: 'Manual destination SKG/SKGS via S702 to S608 hold',
-    routeLabels: ['Route R702_608'],
-    routeModePanelCodes: getRouteModePanelCodesForRouteLabels(['Route R702_608']),
-    stateRouteSteps: createRouteDefinitionBackedStateRouteSteps(
-      ['Route R702_608'],
-      S702_TO_S608_HOLD_ROUTE_STEPS,
     ),
   },
 ] as const

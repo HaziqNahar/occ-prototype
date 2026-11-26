@@ -1403,6 +1403,28 @@
   padding: 0 18px 18px;
 }
 
+/* Wrong Launch / Withdrawal choice: centred on the Line Map, above its dialogs. */
+.wrong-choice-alert {
+  left: 50%;
+  top: 50%;
+  z-index: 120;
+  width: 420px;
+  min-height: 0;
+  transform: translate(calc(-50% + var(--popup-drag-x, 0px)), calc(-50% + var(--popup-drag-y, 0px)));
+}
+
+.wrong-choice-alert__lines {
+  display: grid;
+  gap: 10px;
+  font-size: 18px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.wrong-choice-alert__actions {
+  grid-template-columns: 1fr 116px;
+}
+
 .sig-route-command-confirmation {
   left: 18px;
   top: 22px;
@@ -2132,7 +2154,7 @@
   left: 50%;
   top: 50%;
   width: 760px;
-  min-height: 282px;
+  min-height: 0;
   transform: translate(calc(-50% + var(--popup-drag-x, 0px)), calc(-50% + var(--popup-drag-y, 0px))) scale(0.8);
   transform-origin: center center;
 }
@@ -2154,8 +2176,9 @@
 
 .pti-dialog__labels {
   display: grid;
-  grid-template-columns: 96px 162px 204px 162px;
-  gap: 8px;
+  grid-template-columns: 130px 130px 172px 150px;
+  column-gap: 30px;
+  justify-content: center;
   margin-bottom: 9px;
   font-size: 14px;
   text-align: center;
@@ -2163,15 +2186,10 @@
 
 .pti-dialog__values {
   display: grid;
-  grid-template-columns: 96px 14px 162px 14px 204px 14px 162px;
+  grid-template-columns: 130px 14px 130px 14px 172px 14px 150px;
   gap: 8px;
+  justify-content: center;
   align-items: center;
-}
-
-.pti-dialog__car-number {
-  font-size: 20px;
-  line-height: 1;
-  text-align: center;
 }
 
 .pti-dialog__separator {
@@ -2223,17 +2241,6 @@
   border-top-width: 5px;
   border-right-width: 3px;
   border-left-width: 3px;
-}
-
-.pti-dialog__status-fieldset {
-  margin-top: 10px;
-  padding: 10px 12px 13px;
-}
-
-.pti-dialog__status-fieldset output {
-  min-height: 46px;
-  padding: 4px 6px;
-  font-size: 14px;
 }
 
 .pti-dialog__actions {
@@ -3027,7 +3034,7 @@
 }
 
 .line-map-route-mode-confirmation .train-command-confirmation__grid {
-  grid-template-columns: 84px minmax(0, 1fr);
+  grid-template-columns: max-content minmax(0, 1fr);
 }
 
 .line-map-signal-menu {
@@ -3362,12 +3369,15 @@
 
 .sig-route-status output {
   display: block;
-  height: 32px;
+  height: 36px;
+  overflow: hidden;
+  white-space: pre-line;
   border: 2px solid;
   border-color: #404040 #ffffff #ffffff #404040;
   background: #c7c2cc;
-  padding: 4px 8px;
+  padding: 1px 8px;
   font: inherit;
+  line-height: 15px;
 }
 
 .sig-route-footer {
@@ -8366,6 +8376,37 @@
   background: #ffff00;
 }
 
+/* Simulated scenario message with Acknowledge (ScenarioMessagePrompt.tsx),
+   in the SCADA dialog style: part of the exercise in every mode. */
+.scenario-message {
+  position: fixed;
+  top: 96px;
+  left: 50%;
+  z-index: 8500;
+  width: min(460px, calc(100vw - 16px));
+  transform: translateX(-50%);
+  background: #c0c0c0;
+  border: 2px solid;
+  border-color: #ffffff #404040 #404040 #ffffff;
+  box-shadow: 6px 6px 0 rgba(0, 0, 0, 0.28);
+}
+
+.scenario-message .train-command-confirmation__title {
+  cursor: default;
+}
+
+.scenario-message p {
+  margin: 14px 16px 12px;
+  color: #000000;
+  font: 700 15px/1.35 Tahoma, "Microsoft Sans Serif", Arial, sans-serif;
+}
+
+.scenario-message__actions {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 16px 14px;
+}
+
 /* Practice coach (TrainingCoach.tsx): a training aid drawn over the SCADA
    window, styled apart from it so it never reads as part of the replica. */
 .training-coach {
@@ -10847,4 +10888,71 @@
 
 .score-trend-legend span:last-child {
   margin-left: auto;
+}
+
+/* Trainer console, UAT fixes (wave 1). */
+
+/* Practice and Assessment read apart at a glance, beside the run state. */
+.trainer-console-status .trainer-console-chip.tc-mode-chip {
+  border: 1px solid currentColor;
+  color: #d8ecff;
+  background: transparent;
+}
+
+.trainer-console-status .trainer-console-chip.tc-mode-chip.is-practice {
+  color: #7dd3fc;
+}
+
+.trainer-console-status .trainer-console-chip.tc-mode-chip.is-assessment {
+  color: #fdba74;
+}
+
+/* The trainee's Move / Remove: real buttons, clear of the name. */
+.trainer-exercise-trainee {
+  gap: 4px;
+}
+
+.app-shell .app-shell-main .trainer-exercise-trainee-actions button {
+  min-height: 24px;
+  padding: 0 2px;
+}
+
+/* Live feed times: 4.5:1 or better on the panel. */
+.trainer-console-feed time {
+  color: #94a3b8;
+}
+
+/* Which monitor is not open, beside the count. */
+.tc-facts .tc-missing {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* After Complete or Stop: saved, with the next step beside it. */
+.trainer-console-notice.tc-end-cue {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.app-shell .trainer-console-notice.is-success {
+  border-color: rgba(74, 222, 128, 0.3);
+  border-left-color: #4ade80;
+  color: #dcfce7;
+  background: rgba(74, 222, 128, 0.08);
+}
+
+/* Trainer notes on a saved run, in History. */
+.history-notes-edit {
+  display: grid;
+  gap: 8px;
+}
+
+.history-notes-edit textarea {
+  width: 100%;
+  min-height: 64px;
+  resize: vertical;
+  padding: 8px 10px;
 }

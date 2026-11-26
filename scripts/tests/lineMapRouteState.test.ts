@@ -253,6 +253,9 @@ function state(segmentId: string, status: 'SET' | 'UNSET' | 'DISPATCHED' = 'SET'
 {
   assert.equal(getSignalEquipmentLabel(signal('S1104')), 'SIG/PGC/N01/SIGN1104')
   assert.equal(getSignalEquipmentLabel(signal('S608')), 'SIG/SKG/S03/SIGN0608')
+  // As on the client's Define Route windows: S655 is at RT1 (SKG), not BGK.
+  assert.equal(getSignalEquipmentLabel(signal('S655')), 'SIG/SKG/RT1/SIGN0655')
+  assert.equal(getSignalEquipmentLabel(signal('S613')), 'SIG/SKG/N03/SIGN0613')
 }
 
 {

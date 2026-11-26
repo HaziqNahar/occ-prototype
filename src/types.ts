@@ -83,6 +83,16 @@ export type TrainState = {
   // When the current hold started (epoch ms), and lateness from earlier holds.
   heldSince?: number
   lateSeconds?: number
+  // Train Launch / Withdrawal scenario train: Action Needed stays YES until ITAMA
+  // is granted and an Arrival and a Departure Time are issued after that grant.
+  recoveryPending?: boolean
+  recoveryArrivalIssued?: boolean
+  recoveryDepartureIssued?: boolean
+  // Launch / Withdrawal scenario train at a platform with its saloon doors
+  // open: the rail it stands on, and when they close (epoch ms) once
+  // Mainline Off Service is requested (components/train-control/scenarioTrainDisplay.ts).
+  saloonDoorsOpenAt?: string
+  saloonDoorsCloseAt?: number
 }
 
 export type AlarmSummaryRow = {
@@ -160,9 +170,16 @@ export type ScenarioEvidence = {
   action: string
   // Who did it: the trainee or trainer whose command added this row.
   actor?: string
+  // Whether that person was the trainer or the trainee; a trainer's refused
+  // command is not one of the trainee's wrong actions.
+  actorRole?: 'trainer' | 'trainee'
   detail: string
   id: string
   result: 'accepted' | 'info' | 'rejected'
+  // An out-of-order step refused by the scenario workflow (rejectScenarioAction):
+  // the only wrong action that costs points. Other refusals are shown as Wrong
+  // but cost nothing.
+  scoringError?: boolean
   source: string
   time: string
 }
@@ -260,6 +277,10 @@ export type OccSessionMeta = {
   lifecycle: SessionLifecycle
   screens: Partial<Record<SessionScreenRole, SessionScreenJoin>>
   startedAt?: string
+  // While paused: when the pause began. pausedSeconds totals the earlier pauses.
+  // Run time leaves both out.
+  pausedAt?: string
+  pausedSeconds?: number
   trainer: string
 }
 
@@ -317,6 +338,9 @@ export type LineMapPlatformDoorState = {
   updatedAt: number
 }
 
+// A signal route's Fleet status on the Define Route window.
+export type RouteFleetStatus = 'Fleet' | 'Not Fleet'
+
 export type LineMapRuntimeState = {
   layoutVersion: number
   platformDoorStates: Record<string, LineMapPlatformDoorState>
@@ -338,6 +362,8 @@ export type OccSessionState = {
   scenarioRevision: number
   scenarioStep: number
   scenarioTasks: ScenarioTaskState
+  // Fleet status by route label; a route not listed is Not Fleet.
+  routeFleetStatuses?: Record<string, RouteFleetStatus>
   selectedTrainId: string
   timetableClock: TimetableClockState
   timetableName: NelTimetableName

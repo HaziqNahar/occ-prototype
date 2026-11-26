@@ -5,8 +5,11 @@ import { applySimPatch, createSimPatch } from '../../src/session-commands/simPat
 import { getAlarmRowKey } from '../../src/session-commands/types'
 import type { SessionActor, SessionCommand } from '../../src/session-commands/types'
 import type { TimetablePlaybackPlan } from '../../src/screens/line-map/timetablePlayback'
+import { createManualTrainRoutePlan } from '../../src/screens/line-map/trainMovementState'
 import { createInitialSession } from '../../src/sessionState'
-import { findTrainingScenarioDefinition, scoreTrainingScenario } from '../../src/trainingScenarios'
+import { getStepHint } from '../../src/training-scenarios/hints'
+import { getEligibleLaunchScenarioTargetOptions } from '../../src/training-scenarios/targetSelection'
+import { findTrainingScenarioDefinition, getTrainingScenarioDefinition, scoreTrainingScenario } from '../../src/trainingScenarios'
 import type { OccSessionState } from '../../src/types'
 
 const trainer: SessionActor = { name: 'Trainer', role: 'trainer' }
@@ -198,6 +201,70 @@ function apply(session: OccSessionState, actor: SessionActor, command: SessionCo
 
   assert.equal(onStep.scenarioTasks.setRoute, true, 'on the step, the launch route is scored')
   assert.equal(onStep.scenarioTasks.dispatchTrain, true)
+}
+
+// A full Train Launch run as the SOP has it: select the train, readiness to
+// Mainline service (step 4), PTI (step 5), set R655_617 from S655 (step 9),
+// Arrival and Departure Time (step 10), then the trainer completes.
+{
+  let session = apply(createInitialSession(), trainer, {
+    duration: '06:00',
+    incident: 'Train launch',
+    kind: 'TRAIN_LAUNCH',
+    timetableName: createInitialSession().timetableName,
+    trainingMode: 'PRACTICE',
+    type: 'LOAD_SCENARIO',
+  })
+  const trainId = getEligibleLaunchScenarioTargetOptions(session)[0].trainId
+  const departurePlan = () => createManualTrainRoutePlan({
+    arrivalDestinations: { [trainId]: { command: 'SKGN - 0:0:0 - 1 - 0', kind: 'arrival', platformSiding: 'SKGN', station: 'SKG' } },
+    lineMap: session.lineMap,
+    routeControlModes: {},
+    trainId,
+    trains: session.trains,
+  })
+
+  session = apply(session, trainee, { trainId, type: 'SELECT_TRAIN', view: 'timetable' })
+  assert.equal(session.activeScenario.targetTrainId, trainId)
+
+  // The launch train starts in Depot Movement: no manual movement yet.
+  const depotMovement = departurePlan()
+
+  assert.equal(!depotMovement.allowed && depotMovement.reason, `Train ${trainId} departure rejected. Train must be Mainline Service or Mainline Off Service before manual movement.`)
+
+  session = apply(session, trainee, { command: 'MAINLINE SERVICE', trainId, type: 'TRAIN_READINESS' })
+  session = apply(session, trainee, { scheduleNumber: '1000', trainId, trainNumber: trainId, type: 'PTI_INITIALISATION' })
+
+  // Departure Time is then refused until the route from S655 is set.
+  const early = departurePlan()
+
+  assert.equal(!early.allowed && early.reason, `Train ${trainId} departure rejected. Set the route from S655 first.`)
+
+  session = apply(session, trainee, { routeLabel: 'Route R655_617', set: true, signalLabel: 'S655', type: 'SIGNAL_ROUTE' })
+
+  // The times hint points at the train inspector, not a station panel.
+  const timesTask = getTrainingScenarioDefinition('train-launch').tasks.find((task) => task.id === 'launch-issue-times')!
+
+  assert.deepEqual(getStepHint(session, timesTask).how, [
+    `Right-click Train ${trainId} → Open inspector... → Control page → Arrival Time (SKG / SKGN) → Apply → Confirm`,
+    'then Departure Time → Apply → Confirm',
+  ])
+
+  session = apply(session, trainee, { direction: 'right', platformSiding: 'SKGN', station: 'SKG', trainId, type: 'ARRIVAL_DESTINATION' })
+
+  const plan = departurePlan()
+
+  assert.equal(plan.allowed, true)
+  session = apply(session, trainee, { routeLabel: plan.allowed ? plan.authority.routeLabel : '', trainId, type: 'TRAIN_DEPARTURE' })
+  assert.equal(scoreTrainingScenario(session).taskResults.find((task) => task.id === 'launch-issue-times')?.complete, true)
+  assert.equal(session.scenarioTasks.dispatchTrain, true, 'the launch train is released to the line map')
+
+  // Steps left open (inspector, routing mode, unfleet, unset...) stop the trainer
+  // completing the run; the full run is in launchWithdrawalProcedure.test.ts.
+  const completeTooSoon = run(session, trainer, { state: 'COMPLETE', type: 'SET_SCENARIO_STATE' })
+
+  assert.equal(completeTooSoon.accepted, false)
+  assert.match(completeTooSoon.reason ?? '', /Open train inspector panel/)
 }
 
 // Deltas rebuild exactly the server's session in every window.

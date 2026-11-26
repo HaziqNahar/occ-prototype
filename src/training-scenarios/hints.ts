@@ -1,7 +1,8 @@
 import { getCommsMessage, getCommsRecipient, hasCommsEvidence } from '../comms/commsCatalog'
 import type { CommsChannel } from '../comms/commsCatalog'
 import { platformData } from '../screens/line-map/model'
-import type { OccSessionState } from '../types'
+import { getDefinedSignalRouteByLabel } from '../screens/line-map/routeDefinitions'
+import type { OccSessionState, TrainReadinessMode } from '../types'
 import { scoreTrainingScenario } from './assessment'
 import { getTrainingScenarioDefinition } from './definitions'
 import { resolveFaultText } from './faultLocation'
@@ -25,6 +26,8 @@ export type CoachTarget =
   | { kind: 'alarmRow'; trainId: string }
   | { channel: CommsChannel; kind: 'calls' }
   | { command: 'DISPATCH' | 'ROUTE'; kind: 'stationButton'; station: string }
+  | { kind: 'scenarioMessage' }
+  | { kind: 'signal'; signalLabel: string }
   | { kind: 'timetableRow'; trainId: string }
   | { kind: 'train'; trainId: string }
 
@@ -114,12 +117,126 @@ function timetableSelectStep(session: OccSessionState, base: Omit<StepHint, 'how
   return { ...base, how: ['Click the row of a running train to withdraw it'] }
 }
 
+const SIGNAL_ROUTE_ACTIONS = { ROUTE_SET: 'Set → Confirm', ROUTE_UNFLEETED: 'Unfleet', ROUTE_UNSET: 'Unset' } as const
+const READINESS_OPTIONS: Partial<Record<TrainReadinessMode, string>> = {
+  MAINLINE_OFF_SERVICE: 'Mainline off service',
+  MAINLINE_SERVICE: 'Mainline service',
+}
+
+// Train Launch / Withdrawal steps: the clicks for each step of the client's
+// procedure (procedure.ts completes them).
+function procedureStepHint(
+  session: OccSessionState,
+  task: TrainingScenarioTaskDefinition,
+  base: Omit<StepHint, 'how'>,
+  trainId: string,
+): StepHint {
+  const trigger = task.procedure!.on
+  const trainLabel = trainId ? `Train ${trainId}` : 'the scenario train'
+  const train = trainId ? { kind: 'train' as const, trainId } : undefined
+  const lineMap = { ...base, monitors: ['LINE_MAP'] as CoachMonitor[] }
+  const inspector = (page: 'Control' | 'Information') => `Right-click ${trainLabel} → Open inspector... → ${page} page`
+  const watch = (first: string): StepHint => ({ ...lineMap, how: [first, 'This step completes by itself'], target: train })
+  const isLaunch = getTrainingScenarioDefinition(session.activeScenario.id).kind === 'TRAIN_LAUNCH'
+
+  switch (trigger.type) {
+    case 'TRAIN_ASSIGNED': {
+      if (!isLaunch) {
+        return timetableSelectStep(session, { ...base, monitors: ['TIMETABLE'] }, trainId)
+      }
+
+      const option = getEligibleLaunchScenarioTargetOptions(session)[0]
+
+      return {
+        ...base,
+        how: ['The trainer assigns the launch train on the console', ...(option ? [`or click Train ${option.trainId}'s row in the timetable (SKG → ${option.destinationPoint})`] : [])],
+        monitors: [],
+      }
+    }
+    case 'TIMETABLE_ROW_SELECTED':
+      return timetableSelectStep(session, { ...base, monitors: ['TIMETABLE'] }, trainId)
+    case 'INSPECTOR_OPENED':
+      return { ...lineMap, how: [inspector('Information')], target: train }
+    case 'READINESS_SET':
+      return {
+        ...lineMap,
+        how: [inspector('Control'), `Train Readiness Request → ${READINESS_OPTIONS[trigger.mode] ?? trigger.mode} → Confirm`],
+        target: train,
+      }
+    case 'PTI_INITIALISED':
+      return {
+        ...lineMap,
+        how: [`${inspector('Control')} → PTI Initialisation`, 'Enter the train and schedule number from the timetable → Apply'],
+        target: train,
+      }
+    case 'ROUTING_MODE_SET':
+      return {
+        ...lineMap,
+        how: [`Click ROUTE on the ${trigger.station} station panel → Routing mode → Central ${trigger.mode === 'OCCM' ? 'MANUAL' : 'AUTO'} → Confirm`],
+        target: { command: 'ROUTE', kind: 'stationButton', station: trigger.station },
+      }
+    case 'ROUTE_UNFLEETED':
+    case 'ROUTE_UNSET':
+    case 'ROUTE_SET': {
+      const signalLabel = getDefinedSignalRouteByLabel(trigger.routeLabel)?.signalLabel ?? ''
+
+      return {
+        ...lineMap,
+        how: [`Right-click signal ${signalLabel} → Define Route → select ${trigger.routeLabel} → ${SIGNAL_ROUTE_ACTIONS[trigger.type]}`],
+        target: { kind: 'signal', signalLabel },
+      }
+    }
+    case 'ITAMA_SET': {
+      const name = trigger.status === 'GRANTED' ? 'Authorised' : 'Not Authorised'
+
+      return {
+        ...lineMap,
+        how: [inspector('Control'), `ITAMA AM/CM ${name} Preparation → OK → Confirm`, `then ITAMA AM/CM ${name} Confirmation → OK → Confirm`],
+        target: train,
+      }
+    }
+    case 'MESSAGE_ACKNOWLEDGED':
+      return {
+        ...lineMap,
+        how: [`Read the ${trigger.from} message on the Line Map`, 'Click Acknowledge'],
+        target: { kind: 'scenarioMessage' },
+      }
+    case 'TIMES_ISSUED':
+      return {
+        ...lineMap,
+        how: [
+          `${inspector('Control')} → Arrival Time (${isLaunch ? 'SKG / SKGN' : 'NED / RT2D'}) → Apply → Confirm`,
+          'then Departure Time → Apply → Confirm',
+        ],
+        target: train,
+      }
+    case 'ACTION_NEEDED_CLEARED':
+      return { ...lineMap, how: [inspector('Information'), 'Action Needed turns NO by itself'], target: train }
+    case 'DOORS_CLOSED':
+      return { ...lineMap, how: [inspector('Information'), 'Train Saloon Doors Summary Status turns CLOSED/LOCKED by itself'], target: train }
+    case 'AT_RT1':
+      return watch(`${trainLabel} waits at RT1 (signal S655)`)
+    case 'AT_PLATFORM_NB':
+      return watch(`${trainLabel} stops at ${trigger.station} NB`)
+    case 'DEPARTED':
+      return watch(`${trainLabel} departs RT1 for SKG NB`)
+    case 'STOPPED_AT_SKG_NB':
+      return watch(`${trainLabel} stops at SKG NB`)
+    case 'DEPOT_REACHED':
+      return watch(`${trainLabel} runs to the depot`)
+  }
+}
+
 export function getStepHint(session: OccSessionState, task: TrainingScenarioTaskDefinition): StepHint {
   const trainId = getActiveTrainingScenarioTargetTrainId(session)
   const trainLabel = trainId ? `Train ${trainId}` : 'the scenario train'
   const station = session.activeScenario.faultLocation?.station
   const label = resolveFaultText(task.label, { ...session.activeScenario.faultLocation, trainId: trainId || undefined })
   const base = { label, monitors: monitorsFor(task.monitor), taskId: task.id }
+
+  if (task.procedure) {
+    return procedureStepHint(session, task, base, trainId)
+  }
   const timeDialog = timeDialogIn(label)
   const train = trainId ? { kind: 'train' as const, trainId } : undefined
   const panelStation = trainId ? stationFor(session, trainId) : station ?? ''

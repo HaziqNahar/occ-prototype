@@ -12,7 +12,11 @@ import { getAlarmRowKey } from '../../src/session-commands/types'
 const armed = createTrainingScenarioStartSession(createInitialSession(), 'PSD_FAULT', 'Single PSD failed to close')
 const rows = armed.alarmSummaryRows
 const faultIndex = rows.findIndex((row) => row.scenarioAlarm)
-const armedNoticeIndex = rows.findIndex((row) => row.description.startsWith('IOS scenario armed'))
+const armedNoticeIndex = rows.findIndex((row) => !row.scenarioAlarm)
+
+// The trainee's alarm list has no "IOS scenario armed" row: the real monitor never shows one.
+assert.equal(rows.some((row) => row.description.startsWith('IOS scenario armed')), false)
+assert.ok(armedNoticeIndex >= 0, 'another alarm row is on the list')
 
 // Arming tags exactly one row: the incident alarm.
 assert.equal(rows.filter((row) => row.scenarioAlarm).length, 1)
@@ -69,13 +73,12 @@ assert.equal(acknowledgesScenarioAlarm(createInitialSession().alarmSummaryRows, 
   assert.deepEqual(getAlarmSummaryCounts(baseline), { notAcknowledged: 0, total: ALARM_SUMMARY_TOTAL })
   assert.equal(getAlarmBannerRows(baseline).length, 4)
   assert.equal(rows[faultIndex].ack, 'N')
-  assert.deepEqual(getAlarmSummaryCounts(rows), { notAcknowledged: 2, total: ALARM_SUMMARY_TOTAL + 2 })
+  assert.deepEqual(getAlarmSummaryCounts(rows), { notAcknowledged: 1, total: ALARM_SUMMARY_TOTAL + 1 })
 
   const banner = getAlarmBannerRows(rows)
 
   assert.equal(banner.length, 4)
   assert.equal(banner[3].description, rows[0].description)
-  assert.equal(banner[2].description, rows[1].description)
   assert.match(banner[3].time, /^\d\d\/\d\d \d\d:\d\d:\d\d$/)
   assert.equal(getAlarmSummaryCounts(acknowledgeAlarmRows(rows, new Set(rows.map((_, index) => index)))).notAcknowledged, 0)
 }

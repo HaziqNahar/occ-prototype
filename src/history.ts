@@ -19,6 +19,8 @@ export type RunSummary = {
   id: string
   mode?: string
   notes: string
+  // The trainee's refused actions, oldest first; missing on older reports.
+  refusals?: string[]
   rejectedActions: number
   result: string
   scenarioTitle: string
@@ -79,6 +81,53 @@ export type TraineeProgress = {
 
 const asString = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
 const asNumber = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
+const pad = (value: number) => String(value).padStart(2, '0')
+
+// A run's id: its session and when it started. The server keys its report by
+// it, so the console can link to a run it has just ended.
+export function getRunId(sessionId: string, startedAt: string | undefined) {
+  return `${sessionId}#${startedAt ?? 'not-started'}`
+}
+
+// Run time as mm:ss, or h:mm:ss past an hour (a run left open overnight).
+export function formatDuration(totalSeconds: number) {
+  const seconds = Math.max(0, Math.floor(totalSeconds))
+  const hours = Math.floor(seconds / 3600)
+
+  return hours > 0
+    ? `${hours}:${pad(Math.floor((seconds % 3600) / 60))}:${pad(seconds % 60)}`
+    : `${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}`
+}
+
+// Date and time as DD/MM/YYYY HH:MM, the same on every page and browser.
+export function formatDateTime(value: string | number | Date | undefined) {
+  const date = value === undefined || value === '' ? null : new Date(value)
+
+  if (!date || Number.isNaN(date.getTime())) {
+    return '—'
+  }
+
+  return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()} ${formatClock(date)}`
+}
+
+// Time of day as HH:MM (24-hour).
+export function formatClock(date: Date = new Date()) {
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+// An evidence row's stored time ("14:03:27", or "02:03:27 PM" from older
+// sessions) as HH:MM.
+export function toClockTime(time: string) {
+  const match = /^(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap])?\.?\s*m?\.?$/i.exec(time.trim())
+
+  if (!match) {
+    return time
+  }
+
+  const hours = Number(match[1]) % (match[3] ? 12 : 24) + (match[3]?.toLowerCase() === 'p' ? 12 : 0)
+
+  return `${pad(hours)}:${match[2]}`
+}
 
 // When a run happened, for ordering; reports from before phase 6 may lack times.
 export function getRunTime(run: Pick<RunSummary, 'completedAt' | 'startedAt'>) {
@@ -102,11 +151,13 @@ export function toRunSummary(report: { id: string; notes: unknown; summary: Reco
     aidsUsed: aidsUsed ? { locate: asNumber(aidsUsed.locate), showMe: asNumber(aidsUsed.showMe) } : undefined,
     completed: summary.lifecycle === 'COMPLETE',
     completedAt: asString(summary.completedAt),
-    durationLabel: asString(summary.durationLabel),
+    // mm:ss; older reports wrote "3m 05s" but also kept the seconds.
+    durationLabel: typeof summary.durationSeconds === 'number' ? formatDuration(summary.durationSeconds) : asString(summary.durationLabel),
     exercise: typeof summary.exercise === 'number' ? summary.exercise : undefined,
     id: report.id,
     mode: asString(summary.mode),
     notes: typeof report.notes === 'string' ? report.notes : '',
+    refusals: Array.isArray(summary.refusals) ? summary.refusals.filter((item): item is string => typeof item === 'string') : undefined,
     rejectedActions: asNumber(summary.rejectedActions),
     result: asString(summary.result) ?? 'UNKNOWN',
     scenarioTitle: asString(summary.scenarioTitle) ?? 'Unknown scenario',
@@ -180,10 +231,14 @@ const ACTION_LABELS: Partial<Record<SessionCommandType, string>> = {
   RESET_SCENARIO: 'Stopped the scenario',
   RESET_SESSION: 'Reset the session',
   SCADA_TRAIN_COMMAND: 'Station panel command',
+  SCENARIO_MESSAGE_ACK: 'Acknowledged a message',
   SELECT_TRAIN: 'Selected a train',
+  SET_ROUTE_MODE: 'Changed a routing mode',
   SET_SCENARIO_STATE: 'Changed scenario state',
   SET_TIMETABLE_VIEW: 'Changed the timetable view',
+  PTI_INITIALISATION: 'PTI initialisation',
   SIGNAL_ROUTE: 'Set or unset a signal route',
+  SIGNAL_ROUTE_FLEET: 'Fleet or unfleet a signal route',
   TIMETABLE_TRIP_ACTION: 'Timetable trip action',
   TRAIN_DEPARTURE: 'Confirmed a departure',
   TRAIN_DOOR_COMMAND: 'Door command',

@@ -169,6 +169,7 @@ function IosModulesScreen({ getActor, onNavigate, onSignOut, onSignedOut, token,
             onAssign={(traineeId, sessionId) => run(() => exerciseApi.assign(traineeId, sessionId))}
             onClose={(sessionId) => run(() => exerciseApi.remove(sessionId))}
             onOpenReport={(sessionCode) => onNavigate('/report', `?session=${encodeURIComponent(sessionCode)}`)}
+            onOpenRun={user ? (runId) => onNavigate('/history', `?run=${encodeURIComponent(runId)}`) : undefined}
             onSignedOut={onSignedOut}
             token={token}
             trainees={trainees}

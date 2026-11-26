@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createNelTimetableRows } from '../../src/data/nelTimetable'
 import type { TimetableRow } from '../../src/types'
 import {
   createTimetablePlaybackPlans,
@@ -12,6 +13,7 @@ import {
   parseTimetableSeconds,
   shouldUseTimetableStationEndTime,
   shouldUseTimetableStationStartTime,
+  upsertTimetablePlaybackTrain,
 } from '../../src/screens/line-map/timetablePlayback'
 import {
   PGC_TO_SKG_MAINLINE_ROUTE_STEPS,
@@ -277,4 +279,21 @@ assert.equal(getTimetableRowSelectedStation(timetableRow({ stationPoint: '', ori
   )
 
   assert.equal(plans.length, 0, 'timetable rows without a station route must not use fallback playback')
+}
+
+// The inspector's "Schedule number, given by ATC" is the schedule of the trip the
+// timetable train is running now, copied from that trip's timetable row. Train 304
+// (Weekday 03) runs schedule 1260 from SKG at 18:37; its first row of the day (top of
+// the SB list) is schedule 2001. Both numbers come from the timetable.
+{
+  const rows = createNelTimetableRows({ timetable: 'NEL_OTES_Weekday_03' })
+  const plan = createTimetablePlaybackPlans(rows, new Date(2026, 0, 1, 18, 39, 0)).find((item) => item.trainId === '304')
+
+  assert.ok(plan, 'train 304 is on its 18:37 trip from SKG')
+  assert.equal(plan.scheduleNumber, '1260')
+  assert.equal(rows.find((row) => row.train === '304')?.sched, '2001')
+
+  const [train] = upsertTimetablePlaybackTrain([], plan, plan.steps[0], 0, plan.steps.length - 1)
+
+  assert.equal(train.scheduleNumber, rows.find((row) => row.train === '304' && row.stationTime === '18:37:25')?.sched)
 }

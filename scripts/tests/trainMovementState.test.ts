@@ -2,13 +2,12 @@ import assert from 'node:assert/strict'
 import type { TrainTimeSelection } from '../../src/components/train-control/trainTimeOptions'
 import { createLineMapRuntimeState } from '../../src/screens/line-map/lineMapRuntimeState'
 import {
-  PGC_TO_S608_HOLD_UPPER_ROUTE_STEPS,
-  PGC_TO_SKG_MAINLINE_ROUTE_STEPS,
+  PGC_TO_RT2_DEPOT_ROUTE_STEPS,
   PGC_TO_SKG_UPPER_MAINLINE_ROUTE_STEPS,
   RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS,
-  S702_TO_S608_HOLD_ROUTE_STEPS,
   TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS,
 } from '../../src/screens/line-map/trainMovementRoutes'
+import { getDefinedSignalRoutesByLabels } from '../../src/screens/line-map/routeDefinitions'
 import type { TimetablePlaybackPlan } from '../../src/screens/line-map/timetablePlayback'
 import {
   applyManualTrainRouteStepState,
@@ -50,6 +49,54 @@ function routeState(segmentId: string, updatedAt = 1) {
 }
 
 const manualRouteModes = { SKG: 'OCCM' as const, PGL: 'OCCM' as const, PGC: 'OCCM' as const }
+
+// A line map with these signal routes set (Define Route → Set).
+function routesSet(...routeLabels: string[]): LineMapRuntimeState {
+  return {
+    ...createLineMapRuntimeState(),
+    routeSegments: Object.fromEntries(getDefinedSignalRoutesByLabels(routeLabels)
+      .flatMap((route) => route.commandStateSegmentIds)
+      .map((segmentId) => [segmentId, routeState(segmentId)])),
+  }
+}
+
+// A manual movement needs the route from the signal ahead of the train set:
+// no closest-path fallback moves a train on a route nobody set.
+{
+  const atS655 = RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS[1]
+  const launchTrain = train('301', { direction: 'right', service: 'NB', x: atS655.point.x, y: atS655.point.y })
+  const launchPlan = (lineMap: LineMapRuntimeState) => createManualTrainRoutePlan({
+    arrivalDestinations: { '301': arrivalSelection('SKG', 'SKGN') },
+    lineMap,
+    routeControlModes: manualRouteModes,
+    trainId: '301',
+    trains: [launchTrain],
+  })
+  const refused = launchPlan(createLineMapRuntimeState())
+  const otherRouteOnly = launchPlan(routesSet('Route R613_617'))
+  const allowed = launchPlan(routesSet('Route R655_617'))
+
+  assert.equal(refused.allowed, false)
+  assert.equal(!refused.allowed && refused.reason, 'Train 301 departure rejected. Set the route from S655 first.')
+  assert.equal(otherRouteOnly.allowed, false)
+  assert.equal(allowed.allowed, true)
+  assert.equal(allowed.allowed && allowed.authority.routeLabel, 'Manual RT1 launch to SKG northbound')
+}
+
+{
+  const atS608 = TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS[0]
+  const depotPlan = (lineMap: LineMapRuntimeState) => createManualTrainRoutePlan({
+    arrivalDestinations: { '314': arrivalSelection('NED', 'RT2D') },
+    lineMap,
+    routeControlModes: manualRouteModes,
+    trainId: '314',
+    trains: [train('314', { x: atS608.point.x, y: atS608.point.y })],
+  })
+  const refused = depotPlan(createLineMapRuntimeState())
+
+  assert.equal(!refused.allowed && refused.reason, 'Train 314 departure rejected. Set the route from S608 first.')
+  assert.equal(depotPlan(routesSet('Route R608_803')).allowed, true)
+}
 
 {
   const plan = createManualTrainRoutePlan({
@@ -129,99 +176,10 @@ const manualRouteModes = { SKG: 'OCCM' as const, PGL: 'OCCM' as const, PGC: 'OCC
 }
 
 {
-  const lineMap = {
-    ...createLineMapRuntimeState(),
-    routeSegments: {
-      'route-r702-608-command': routeState('route-r702-608-command'),
-    },
-  }
-  const firstStep = S702_TO_S608_HOLD_ROUTE_STEPS[0]
-  const plan = createManualTrainRoutePlan({
-    arrivalDestinations: { '347': arrivalSelection('SKG', 'SKGS') },
-    lineMap,
-    routeControlModes: manualRouteModes,
-    trainId: '347',
-    trains: [train('347', { x: firstStep.point.x, y: firstStep.point.y })],
-  })
-
-  assert.equal(plan.allowed, true)
-
-  if (plan.allowed) {
-    assert.equal(plan.authority.routeLabel, 'Manual destination SKG/SKGS via S702 to S608 hold')
-    assert.deepEqual(
-      plan.authority.movementRouteSteps.map((step) => step.segmentId),
-      ['rail-P703', 'rail-P702', 'rail-704', 'rail-702', 'rail-700', 'rail-622', 'rail-620', 'rail-618'],
-    )
-    assert.equal(plan.currentStepIndex, 0)
-  }
-}
-
-{
-  const lineMap = {
-    ...createLineMapRuntimeState(),
-    routeSegments: {
-      'route-r1105-1107-command': routeState('route-r1105-1107-command'),
-      'route-r1101-1105-command': routeState('route-r1101-1105-command'),
-      'route-r707-1101-command': routeState('route-r707-1101-command'),
-      'route-r702-608-command': routeState('route-r702-608-command'),
-    },
-  }
-  const firstStep = S702_TO_S608_HOLD_ROUTE_STEPS[0]
-  const plan = createManualTrainRoutePlan({
-    arrivalDestinations: { '347': arrivalSelection('SKG', 'SKGS') },
-    lineMap,
-    routeControlModes: manualRouteModes,
-    trainId: '347',
-    trains: [train('347', { x: firstStep.point.x, y: firstStep.point.y })],
-  })
-
-  assert.equal(plan.allowed, true)
-
-  if (plan.allowed) {
-    assert.equal(plan.authority.routeLabel, 'Manual destination SKG/SKGS via S702 to S608 hold')
-    assert.equal(plan.authority.movementRouteSteps.at(-1)?.segmentId, 'rail-618')
-  }
-}
-
-{
-  const lineMap = {
-    ...createLineMapRuntimeState(),
-    routeSegments: {
-      'route-r1105-1107-command': routeState('route-r1105-1107-command', 1),
-      'route-r1101-1105-command': routeState('route-r1101-1105-command', 2),
-      'route-r707-1101-command': routeState('route-r707-1101-command', 3),
-      'route-r705-707-command': routeState('route-r705-707-command', 4),
-      'route-r701-705-command': routeState('route-r701-705-command', 5),
-      'route-r619-701-command': routeState('route-r619-701-command', 6),
-      'route-r702-608-command': routeState('route-r702-608-command', 100),
-    },
-  }
-  const topRouteStep = PGC_TO_S608_HOLD_UPPER_ROUTE_STEPS.find((step) => step.segmentId === 'rail-705')
-    ?? PGC_TO_S608_HOLD_UPPER_ROUTE_STEPS[0]
-  const plan = createManualTrainRoutePlan({
-    arrivalDestinations: { '347': arrivalSelection('SKG', 'SKGS') },
-    lineMap,
-    routeControlModes: manualRouteModes,
-    trainId: '347',
-    trains: [train('347', { x: topRouteStep.point.x, y: topRouteStep.point.y })],
-  })
-
-  assert.equal(plan.allowed, true)
-
-  if (plan.allowed) {
-    assert.equal(plan.authority.routeLabel, 'Manual destination SKG/SKGS via S702 to S608 hold')
-    assert.deepEqual(
-      plan.authority.movementRouteSteps.map((step) => step.segmentId),
-      ['rail-P703', 'rail-P702', 'rail-704', 'rail-702', 'rail-700', 'rail-622', 'rail-620', 'rail-618'],
-    )
-  }
-}
-
-{
   const firstStep = TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS[0]
   const plan = createManualTrainRoutePlan({
     arrivalDestinations: { '314': arrivalSelection('NED', 'RT2D') },
-    lineMap: createLineMapRuntimeState(),
+    lineMap: routesSet('Route R608_803'),
     routeControlModes: {},
     trainId: '314',
     trains: [train('314', { x: firstStep.point.x, y: firstStep.point.y })],
@@ -244,8 +202,9 @@ const manualRouteModes = { SKG: 'OCCM' as const, PGL: 'OCCM' as const, PGC: 'OCC
     })],
   })
 
+  // At PGC NB the departure needs R1104_704 (and R608_803) set first.
   assert.equal(plan.allowed, false)
-  assert.equal(plan.reason.includes('must be waiting at S608'), true)
+  assert.equal(plan.reason, 'Train 335 departure rejected. Set the route from S1104 first.')
 }
 
 {
@@ -270,7 +229,7 @@ const manualRouteModes = { SKG: 'OCCM' as const, PGL: 'OCCM' as const, PGC: 'OCC
   const firstStep = TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS[0]
   const plan = createManualTrainRoutePlan({
     arrivalDestinations: { '314': arrivalSelection('NED', 'RT2D') },
-    lineMap: createLineMapRuntimeState(),
+    lineMap: routesSet('Route R608_803'),
     routeControlModes: manualRouteModes,
     trainId: '314',
     trains: [train('314', {
@@ -305,7 +264,7 @@ const manualRouteModes = { SKG: 'OCCM' as const, PGL: 'OCCM' as const, PGC: 'OCC
   const firstStep = TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS[0]
   const plan = createManualTrainRoutePlan({
     arrivalDestinations: { '314': arrivalSelection('NED', 'RT2D') },
-    lineMap: createLineMapRuntimeState(),
+    lineMap: routesSet('Route R608_803'),
     routeControlModes: manualRouteModes,
     trainId: '314',
     trains: [train('314', { x: firstStep.point.x, y: firstStep.point.y })],
@@ -313,57 +272,10 @@ const manualRouteModes = { SKG: 'OCCM' as const, PGL: 'OCCM' as const, PGC: 'OCC
 
   assert.equal(plan.allowed, true)
 
+  // A train held at S608 continues on the same one-run path.
   if (plan.allowed) {
-    assert.equal(plan.currentStepIndex, 0)
     assert.equal(plan.authority.movementRouteSteps[plan.currentStepIndex].segmentId, 'rail-618')
-    assert.equal(plan.lastStepIndex, TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS.length - 1)
-  }
-}
-
-{
-  const firstStep = PGC_TO_SKG_UPPER_MAINLINE_ROUTE_STEPS[0]
-  const plan = createManualTrainRoutePlan({
-    arrivalDestinations: { '347': arrivalSelection('SKG', 'SKGS') },
-    lineMap: createLineMapRuntimeState(),
-    routeControlModes: manualRouteModes,
-    trainId: '347',
-    trains: [train('347', { x: firstStep.point.x, y: firstStep.point.y })],
-  })
-
-  assert.equal(plan.allowed, true)
-
-  if (plan.allowed) {
-    assert.equal(plan.authority.routeLabel, 'Manual destination SKG/SKGS upper route to S608 hold')
-    assert.equal(plan.currentStepIndex, 0)
-
-    const first = applyManualTrainRouteStepState({
-      lineMap: createLineMapRuntimeState(),
-      selectedTrainId: '',
-      trains: [train('347')],
-    }, '347', plan.authority, 0)
-
-    assert.equal(first.trains[0].direction, 'left')
-    assert.equal(first.trains[0].occupancySegmentId, 'rail-1109')
-    assert.equal(first.trains[0].service, 'SB')
-    assert.equal(first.trains[0].timetablePlayback, false)
-  }
-}
-
-{
-  const firstStep = PGC_TO_SKG_MAINLINE_ROUTE_STEPS[0]
-  const plan = createManualTrainRoutePlan({
-    arrivalDestinations: { '347': arrivalSelection('SKG', 'SKGS') },
-    lineMap: createLineMapRuntimeState(),
-    routeControlModes: manualRouteModes,
-    trainId: '347',
-    trains: [train('347', { x: firstStep.point.x, y: firstStep.point.y })],
-  })
-
-  assert.equal(plan.allowed, true)
-
-  if (plan.allowed) {
-    assert.equal(plan.authority.routeLabel, 'Manual destination SKG/SKGS lower route to S608 hold')
-    assert.equal(plan.currentStepIndex, 2)
+    assert.equal(plan.lastStepIndex, PGC_TO_RT2_DEPOT_ROUTE_STEPS.length - 1)
   }
 }
 
@@ -371,7 +283,7 @@ const manualRouteModes = { SKG: 'OCCM' as const, PGL: 'OCCM' as const, PGC: 'OCC
   const firstStep = TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS[0]
   const plan = createManualTrainRoutePlan({
     arrivalDestinations: { '314': arrivalSelection('NED', 'RT2D') },
-    lineMap: createLineMapRuntimeState(),
+    lineMap: routesSet('Route R608_803'),
     routeControlModes: manualRouteModes,
     trainId: '314',
     trains: [train('314', { x: firstStep.point.x, y: firstStep.point.y })],
@@ -380,8 +292,8 @@ const manualRouteModes = { SKG: 'OCCM' as const, PGL: 'OCCM' as const, PGC: 'OCC
   assert.equal(plan.allowed, true)
 
   if (plan.allowed) {
-    const firstDepotLegStepIndex = 0
-    const middleDepotLegStepIndex = 2
+    const firstDepotLegStepIndex = plan.currentStepIndex
+    const middleDepotLegStepIndex = plan.currentStepIndex + 2
     const first = applyManualTrainRouteStepState({
       lineMap: createLineMapRuntimeState(),
       selectedTrainId: '',
@@ -403,7 +315,7 @@ const manualRouteModes = { SKG: 'OCCM' as const, PGL: 'OCCM' as const, PGC: 'OCC
 
     const finalStepIndex = plan.lastStepIndex
     const final = applyManualTrainRouteStepState(middle, '314', plan.authority, finalStepIndex)
-    const finalStep = TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS[finalStepIndex]
+    const finalStep = PGC_TO_RT2_DEPOT_ROUTE_STEPS[finalStepIndex]
 
     assert.equal(final.lineMap.routeSegments['rail-616'].status, 'UNSET')
     assert.equal(final.lineMap.routeSegments[finalStep.segmentId].status, 'DISPATCHED')
@@ -418,7 +330,7 @@ const manualRouteModes = { SKG: 'OCCM' as const, PGL: 'OCCM' as const, PGC: 'OCC
   const firstStep = TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS[0]
   const plan = createManualTrainRoutePlan({
     arrivalDestinations: { '314': arrivalSelection('NED', 'RT2D') },
-    lineMap: createLineMapRuntimeState(),
+    lineMap: routesSet('Route R608_803'),
     routeControlModes: manualRouteModes,
     trainId: '314',
     trains: [train('314', { x: firstStep.point.x, y: firstStep.point.y })],

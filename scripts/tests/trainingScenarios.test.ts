@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { clearInactiveTimetablePlaybackTrains, createInitialSession, normalizeClientSession } from '../../src/sessionState'
 import {
+  applyTrainingScenarioProcedure,
   applyTrainingScenarioRuntimeEvent,
   applyTrainingScenarioWorkflowAction,
   applyTrainingScenarioTimetableCompletion,
@@ -217,13 +218,17 @@ function withLiveTimetableTrain(session: OccSessionState, trainId: string): OccS
     trainId: '321',
     type: 'TRAIN_SELECTED',
   }).next
-  const score = scoreTrainingScenario(selected)
+  // Selecting keeps the run's selected flag and completes the trainer's step
+  // (procedure.ts); running the procedure again changes nothing.
+  const assigned = applyTrainingScenarioProcedure(selected)
+  const score = scoreTrainingScenario(assigned)
 
-  assert.equal(score.completedTasks, 1)
-  assert.equal(score.score, 10)
-  assert.equal(score.taskResults.find((task) => task.id === 'select-withdrawal-train')?.complete, true)
-  assert.equal(score.taskResults.find((task) => task.id === 'declare-depot-destination')?.complete, false)
-  assert.equal(score.taskResults.find((task) => task.id === 'trigger-withdrawal-movement')?.complete, false)
+  assert.equal(selected.scenarioTasks.selectTrain, true)
+  assert.equal(assigned, selected)
+  assert.equal(score.taskResults.find((task) => task.id === 'assign-withdrawal-train')?.complete, true)
+  assert.equal(score.score, 0, 'the trainer\'s step carries no weight')
+  assert.equal(score.taskResults.find((task) => task.id === 'withdrawal-issue-times')?.complete, false)
+  assert.equal(score.taskResults.find((task) => task.id === 'withdrawal-departs-depot')?.complete, false)
 }
 
 {
@@ -236,7 +241,7 @@ function withLiveTimetableTrain(session: OccSessionState, trainId: string): OccS
   }).next
   const manualRouteConfirm = completeTrainingScenarioDefinitionTask(
     selected,
-    'set-withdrawal-route',
+    'withdrawal-set-r608-803',
     'IOS Scenario Runtime',
   )
   const routeSet = applyTrainingScenarioRuntimeEvent(selected, {
@@ -246,9 +251,10 @@ function withLiveTimetableTrain(session: OccSessionState, trainId: string): OccS
     type: 'ROUTE_SET',
   }).next
 
+  // A trainer cannot tick a procedure step; the route command completes it.
   assert.equal(manualRouteConfirm.allowed, false)
-  assert.equal(scoreTrainingScenario(manualRouteConfirm.next).taskResults.find((task) => task.id === 'set-withdrawal-route')?.complete, false)
-  assert.equal(scoreTrainingScenario(routeSet).taskResults.find((task) => task.id === 'set-withdrawal-route')?.complete, true)
+  assert.equal(scoreTrainingScenario(manualRouteConfirm.next).taskResults.find((task) => task.id === 'withdrawal-set-r608-803')?.complete, false)
+  assert.equal(routeSet.scenarioTasks.setRoute, true)
 }
 
 {
@@ -261,13 +267,13 @@ function withLiveTimetableTrain(session: OccSessionState, trainId: string): OccS
   }).next
   const confirmed = completeTrainingScenarioDefinitionTask(
     selected,
-    'declare-depot-destination',
+    'withdrawal-issue-times',
     'IOS Scenario Runtime',
   )
 
   assert.equal(confirmed.allowed, false)
   assert.equal(confirmed.next.scenarioNotice.tone, 'warning')
-  assert.equal(scoreTrainingScenario(confirmed.next).taskResults.find((task) => task.id === 'declare-depot-destination')?.complete, false)
+  assert.equal(scoreTrainingScenario(confirmed.next).taskResults.find((task) => task.id === 'withdrawal-issue-times')?.complete, false)
 }
 
 {
@@ -312,7 +318,7 @@ function withLiveTimetableTrain(session: OccSessionState, trainId: string): OccS
   const definition = getTrainingScenarioDefinition('train-withdrawal')
 
   assert.equal(definition.kind, 'TRAIN_WITHDRAWAL')
-  assert.equal(definition.tasks.some((task) => task.id === 'declare-depot-destination'), true)
+  assert.equal(definition.tasks.some((task) => task.id === 'withdrawal-issue-times'), true)
 }
 
 {
@@ -388,16 +394,14 @@ function withLiveTimetableTrain(session: OccSessionState, trainId: string): OccS
 
   const score = scoreTrainingScenario(session)
 
+  // Runtime events keep the run's flags; the procedure steps need the trainee's
+  // commands (launchWithdrawalProcedure.test.ts), so the review is refused.
   assert.equal(session.scenarioTasks.selectTrain, true)
   assert.equal(session.scenarioTasks.setRoute, true)
   assert.equal(session.scenarioTasks.dispatchTrain, true)
-  assert.equal(session.scenarioTasks.completeScenario, true)
-  assert.equal(score.taskResults.find((task) => task.id === 'declare-last-station-destination')?.complete, true)
-  assert.equal(score.taskResults.find((task) => task.id === 'move-to-s608-hold')?.complete, true)
-  assert.equal(score.taskResults.find((task) => task.id === 'declare-depot-destination')?.complete, true)
-  assert.equal(score.taskResults.find((task) => task.id === 'trigger-withdrawal-movement')?.complete, true)
-  assert.equal(score.taskResults.find((task) => task.id === 'verify-depot-endpoint')?.complete, true)
-  assert.equal(score.result, 'PASS')
+  assert.equal(session.scenarioTasks.completeScenario, false)
+  assert.equal(score.taskResults.find((task) => task.id === 'withdrawal-issue-times')?.complete, false)
+  assert.equal(score.result, 'IN PROGRESS')
 }
 
 {
@@ -669,107 +673,6 @@ function withLiveTimetableTrain(session: OccSessionState, trainId: string): OccS
   for (const task of initialScore.taskResults) {
     assert.equal(task.complete, false, `task ${task.id} should not be complete upon starting train launch scenario`)
   }
-
-  const rejectedBeforeSelection = applyTrainingScenarioWorkflowAction(current, 'PREPARE_LAUNCH_ROUTE')
-  const selected = applyTrainingScenarioRuntimeEvent(current, {
-    source: 'IOS Scenario Runtime',
-    trainId: '306',
-    type: 'TRAIN_SELECTED',
-  }).next
-  const prepared = applyTrainingScenarioWorkflowAction(selected, 'PREPARE_LAUNCH_ROUTE')
-  const dispatched = applyTrainingScenarioWorkflowAction(prepared.next, 'DISPATCH_LAUNCH')
-  const verified = applyTrainingScenarioWorkflowAction(dispatched.next, 'VERIFY_LAUNCH_MAINLINE')
-  const launchTrain = verified.next.trains.find((train) => train.id === '306')
-  const score = scoreTrainingScenario(verified.next)
-
-  assert.equal(rejectedBeforeSelection.allowed, false, 'launch workflow should reject before train selection')
-  assert.equal(rejectedBeforeSelection.next.scenarioNotice.tone, 'warning', 'launch workflow rejection should warn')
-  assert.equal(prepared.allowed, true, 'launch workflow route preparation should be allowed')
-  assert.equal(prepared.next.lineMap.routeSegments['route-r655-617-command']?.status, 'SET', 'launch route command should be set')
-  assert.equal(prepared.next.lineMap.routeSegments['rail-655']?.status, 'SET', 'rail-655 should be set after launch preparation')
-  assert.equal(prepared.next.lineMap.routeSegments['rail-653']?.status, 'SET', 'rail-653 should be set after launch preparation')
-  assert.equal(dispatched.allowed, true, 'launch dispatch should be allowed')
-  assert.equal(dispatched.next.lineMap.routeSegments['route-r655-617-command']?.status, 'SET', 'launch route command should stay set on dispatch')
-  assert.equal(dispatched.next.lineMap.routeSegments['rail-655']?.status, 'UNSET', 'rail-655 should be passed after launch staging')
-  assert.equal(dispatched.next.lineMap.routeSegments['rail-653']?.status, 'DISPATCHED', 'rail-653 should be dispatched on launch')
-  assert.equal(verified.allowed, true, 'launch verification should be allowed')
-  assert.equal(verified.next.lineMap.routeSegments['rail-655']?.status, 'UNSET', 'rail-655 should be unset after launch passes')
-  assert.equal(verified.next.lineMap.routeSegments['rail-653']?.status, 'UNSET', 'rail-653 should be unset after launch passes')
-  assert.equal(verified.next.lineMap.routeSegments['rail-P609']?.status, 'UNSET', 'rail-P609 should be unset after launch passes')
-  assert.equal(verified.next.lineMap.routeSegments['rail-P611']?.status, 'UNSET', 'rail-P611 should be unset after launch passes')
-  assert.equal(verified.next.lineMap.routeSegments['rail-617']?.status, 'DISPATCHED', 'rail-617 should be occupied after launch verification')
-  assert.equal(launchTrain?.occupancySegmentId, 'rail-617', 'launch train should occupy rail-617')
-  assert.equal(launchTrain?.isMoving, true, 'launch train should be moving')
-  assert.equal(launchTrain?.readinessMode, 'MAINLINE_SERVICE', 'launch train should be mainline service')
-  assert.equal(verified.next.scenarioTasks.selectTrain, true, 'launch selectTrain scenario task should be complete')
-  assert.equal(verified.next.scenarioTasks.setRoute, true, 'launch setRoute scenario task should be complete')
-  assert.equal(verified.next.scenarioTasks.dispatchTrain, true, 'launch dispatchTrain scenario task should be complete')
-  assert.equal(verified.next.scenarioTasks.completeScenario, true, 'launch completeScenario task should be complete')
-  assert.equal(verified.next.scenarioMode, 'COMPLETE', 'launch workflow should complete scenario')
-  assert.equal(score.taskResults.some((task) => task.id === 'confirm-service-mode'), false, 'launch scenario should not include service-mode confirmation task')
-  assert.equal(score.taskResults.find((task) => task.id === 'review-launch-outcome')?.complete, true, 'launch review task should be complete')
-  assert.equal(score.result, 'PASS', 'launch workflow score should pass')
-}
-
-{
-  const initial = createInitialSession()
-  const current = createTrainingScenarioStartSession({
-    ...initial,
-    trains: initial.trains.map((train) => (
-      train.id === '342'
-        ? {
-            ...train,
-            lineMapVisible: true,
-            timetablePlayback: true,
-          }
-        : train
-    )),
-  }, 'TRAIN_WITHDRAWAL')
-  const rejectedBeforeSelection = applyTrainingScenarioWorkflowAction(current, 'DECLARE_WITHDRAWAL_DESTINATION')
-  const selected = applyTrainingScenarioRuntimeEvent(current, {
-    source: 'Monitor 02 Line Map',
-    trainId: '342',
-    type: 'TRAIN_SELECTED',
-  }).next
-  const routeSet = applyTrainingScenarioRuntimeEvent(selected, {
-    routeLabel: 'Route R608_803',
-    source: 'Monitor 02 Line Map',
-    trainId: '342',
-    type: 'ROUTE_SET',
-  }).next
-  const declared = applyTrainingScenarioWorkflowAction(routeSet, 'DECLARE_WITHDRAWAL_DESTINATION')
-  const triggered = applyTrainingScenarioWorkflowAction(declared.next, 'TRIGGER_WITHDRAWAL_MOVEMENT')
-  const verified = applyTrainingScenarioWorkflowAction(triggered.next, 'VERIFY_WITHDRAWAL_ENDPOINT')
-  const endpointTrain = verified.next.trains.find((train) => train.id === '342')
-  const score = scoreTrainingScenario(verified.next)
-
-  assert.equal(rejectedBeforeSelection.allowed, false, 'withdrawal destination action should reject before train selection')
-  assert.equal(rejectedBeforeSelection.next.scenarioNotice.tone, 'warning', 'withdrawal rejection should warn')
-  assert.equal(declared.allowed, true, 'withdrawal destination workflow should be allowed')
-  assert.equal(declared.next.lineMap.routeSegments['route-r608-803-command']?.status, 'SET', 'withdrawal route command should be set')
-  assert.equal(declared.next.lineMap.routeSegments['rail-618']?.status, 'SET', 'rail-618 should be set for withdrawal')
-  assert.equal(triggered.allowed, true, 'withdrawal movement workflow should be allowed')
-  assert.equal(triggered.next.lineMap.routeSegments['rail-618']?.status, 'DISPATCHED', 'rail-618 should dispatch withdrawal train')
-  assert.equal(triggered.next.lineMap.routeSegments['rail-616']?.status, 'DISPATCHED', 'rail-616 should dispatch withdrawal train')
-  assert.equal(verified.allowed, true, 'withdrawal endpoint verification should be allowed')
-  assert.equal(verified.next.lineMap.routeSegments['rail-618']?.status, 'UNSET', 'rail-618 should be unset after withdrawal passes')
-  assert.equal(verified.next.lineMap.routeSegments['rail-650']?.status, 'UNSET', 'rail-650 should be unset after withdrawal passes')
-  assert.equal(verified.next.lineMap.routeSegments['rail-652']?.status, 'DISPATCHED', 'rail-652 should be occupied at withdrawal endpoint')
-  assert.equal(endpointTrain?.occupancySegmentId, 'rail-652', 'withdrawal train should stay at rail-652')
-  assert.equal(endpointTrain?.isMoving, false, 'withdrawal train should stop at endpoint')
-  assert.equal(endpointTrain?.status, 'WAIT', 'withdrawal train should wait at endpoint')
-  assert.equal(verified.next.scenarioTasks.selectTrain, true, 'withdrawal selectTrain scenario task should be complete')
-  assert.equal(verified.next.scenarioTasks.setRoute, true, 'withdrawal setRoute scenario task should be complete')
-  assert.equal(verified.next.scenarioTasks.dispatchTrain, true, 'withdrawal dispatchTrain scenario task should be complete')
-  assert.equal(verified.next.scenarioTasks.completeScenario, true, 'withdrawal completeScenario task should be complete')
-  assert.equal(verified.next.scenarioMode, 'COMPLETE', 'withdrawal workflow should complete scenario')
-  assert.equal(score.taskResults.find((task) => task.id === 'declare-last-station-destination')?.complete, true, 'withdrawal last-station destination task should be complete')
-  assert.equal(score.taskResults.find((task) => task.id === 'move-to-s608-hold')?.complete, true, 'withdrawal S608 hold movement task should be complete')
-  assert.equal(score.taskResults.find((task) => task.id === 'declare-depot-destination')?.complete, true, 'withdrawal depot destination task should be complete')
-  assert.equal(score.taskResults.find((task) => task.id === 'trigger-withdrawal-movement')?.complete, true, 'withdrawal depot movement task should be complete')
-  assert.equal(score.taskResults.find((task) => task.id === 'verify-depot-endpoint')?.complete, true, 'withdrawal endpoint task should be complete')
-  assert.equal(score.taskResults.find((task) => task.id === 'review-withdrawal-outcome')?.complete, true, 'withdrawal review task should be complete')
-  assert.equal(score.result, 'PASS', 'withdrawal workflow score should pass')
 }
 
 {
@@ -853,12 +756,12 @@ function withLiveTimetableTrain(session: OccSessionState, trainId: string): OccS
   }).next
   const score = scoreTrainingScenario(departureConfirmed)
 
-  assert.equal(score.taskResults.find((task) => task.id === 'select-withdrawal-train')?.complete, true)
-  assert.equal(score.taskResults.find((task) => task.id === 'set-withdrawal-route')?.complete, true)
-  assert.equal(score.taskResults.find((task) => task.id === 'declare-last-station-destination')?.complete, true)
-  assert.equal(score.taskResults.find((task) => task.id === 'move-to-s608-hold')?.complete, true)
-  assert.equal(score.taskResults.find((task) => task.id === 'declare-depot-destination')?.complete, true)
-  assert.equal(score.taskResults.find((task) => task.id === 'trigger-withdrawal-movement')?.complete, true)
+  // Arrival / departure runtime events alone (no Action Needed recovery, no
+  // ITAMA grant) complete no trainee step; only the train is assigned (and,
+  // once the train is placed at PGC NB on selection, observed there).
+  assert.equal(score.taskResults.find((task) => task.id === 'withdrawal-issue-times')?.complete, false)
+  assert.equal(score.taskResults.find((task) => task.id === 'assign-withdrawal-train')?.complete, true)
+  assert.equal(score.score, 0, 'no trainee action step done')
   assert.equal(departureConfirmed.scenarioTasks.selectTrain, true)
   assert.equal(departureConfirmed.scenarioTasks.setRoute, true)
   assert.equal(departureConfirmed.scenarioTasks.dispatchTrain, true)
@@ -866,7 +769,7 @@ function withLiveTimetableTrain(session: OccSessionState, trainId: string): OccS
 
 {
   const current = createTrainingScenarioStartSession(createInitialSession(), 'TRAIN_LAUNCH')
-  const mismatch = applyTrainingScenarioWorkflowAction(current, 'DECLARE_WITHDRAWAL_DESTINATION')
+  const mismatch = applyTrainingScenarioWorkflowAction(current, 'INJECT_DOOR_FAULT')
 
   assert.equal(mismatch.allowed, false)
   assert.equal(mismatch.next.scenarioNotice.tone, 'warning')
@@ -889,7 +792,9 @@ function withLiveTimetableTrain(session: OccSessionState, trainId: string): OccS
   assert.equal(score.taskResults.find((task) => task.id === 'review-launch-outcome')?.complete, false)
   assert.deepEqual(
     getTrainingScenarioCompletionBlockers(current).map((task) => task.id),
-    ['select-launch-train', 'set-launch-route', 'dispatch-launch-train'],
+    getTrainingScenarioDefinition('train-launch').tasks
+      .filter((task) => task.id !== 'review-launch-outcome')
+      .map((task) => task.id),
   )
 }
 
@@ -925,8 +830,8 @@ function withLiveTimetableTrain(session: OccSessionState, trainId: string): OccS
   const session = createTrainingScenarioStartSession(staleSession, 'TRAIN_WITHDRAWAL')
 
   const score = scoreTrainingScenario(session)
-  const depotDestinationTask = score.taskResults.find((task) => task.id === 'declare-depot-destination')
-  const departureTask = score.taskResults.find((task) => task.id === 'trigger-withdrawal-movement')
+  const depotDestinationTask = score.taskResults.find((task) => task.id === 'withdrawal-issue-times')
+  const departureTask = score.taskResults.find((task) => task.id === 'withdrawal-departs-depot')
 
   assert.equal(session.scenarioTasks.dispatchTrain, false)
   assert.equal(session.scenarioTasks.selectTrain, false)
@@ -990,7 +895,13 @@ function withLiveTimetableTrain(session: OccSessionState, trainId: string): OccS
     trainId: '306',
     type: 'TRAIN_SELECTED',
   }).next
-  const prepared = applyTrainingScenarioWorkflowAction(selected, 'PREPARE_LAUNCH_ROUTE').next
+  // Setting R655_617 for the launch train stages it at the S655 signal.
+  const prepared = applyTrainingScenarioRuntimeEvent(selected, {
+    routeLabel: 'Route R655_617',
+    source: 'Monitor 02 Line Map',
+    trainId: '306',
+    type: 'ROUTE_SET',
+  }).next
   const stagedTrain = prepared.trains.find((train) => train.id === '306')
 
   const reset = resetTrainingScenarioRuntime(prepared)

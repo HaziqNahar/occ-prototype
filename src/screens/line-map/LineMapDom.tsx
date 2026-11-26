@@ -70,6 +70,17 @@ import { getSignalRouteLabels, getSignalRouteLampTone } from './signalRouteState
 import type { AppRoute, LineMapRuntimeState, RouteControlMode, TrainCommand, TrainState } from '../../types'
 
 const BODY_TOP = 180
+// The map frame (.line-map-body-viewport in App.css): menus and dialogs opened
+// on the map stay inside it.
+const BODY_HEIGHT = 747
+const FRAME_MARGIN = 4
+// Station panel Routing mode cascade and its confirmation (App.css sizes).
+const ROUTE_MODE_MENU_WIDTH = 164
+const ROUTE_MODE_SUBMENU_LEFT = 163
+const ROUTE_MODE_SUBMENU_WIDTH = 122
+const ROUTE_MODE_CONFIRMATION_WIDTH = 430
+// Measured once open; this is its height with the SKG/PGL/PGC labels.
+const ROUTE_MODE_CONFIRMATION_HEIGHT = 446
 const MAIN_UPPER_TRACK_Y = 215
 const MAIN_LOWER_TRACK_Y = 455
 const LEFT_STRIP_OFFSET = 8.5
@@ -742,6 +753,7 @@ function LineMapSchematicBase({
       ))}
       {routeModeMenu ? (
         <RouteModeCascadeMenu
+          frameRight={panX + MONITOR_WIDTH}
           onClose={closeRouteModeOverlays}
           onSelectMode={(mode) => requestRouteModeChange(routeModeMenu.panelCode, mode, routeModeMenu.x, routeModeMenu.y)}
           panelCode={routeModeMenu.panelCode}
@@ -751,6 +763,7 @@ function LineMapSchematicBase({
       ) : null}
       {routeModeConfirmation ? (
         <RouteModeConfirmationDialog
+          frameLeft={panX}
           mode={routeModeConfirmation.mode}
           onCancel={() => setRouteModeConfirmation(null)}
           onConfirm={confirmRouteModeChange}
@@ -2067,12 +2080,14 @@ function CommandPanel({
 }
 
 function RouteModeCascadeMenu({
+  frameRight,
   onClose,
   onSelectMode,
   panelCode,
   x,
   y,
 }: {
+  frameRight: number
   onClose: () => void
   onSelectMode: (mode: RouteControlMode) => void
   panelCode: string
@@ -2080,6 +2095,10 @@ function RouteModeCascadeMenu({
   y: number
 }) {
   const [activeSubmenu, setActiveSubmenu] = useState<'route' | null>(null)
+  // Keep the menu inside the map frame; the submenu opens to the left when it
+  // would cross the frame's right edge.
+  const left = Math.min(x, frameRight - ROUTE_MODE_MENU_WIDTH - FRAME_MARGIN)
+  const submenuOpensLeft = left + ROUTE_MODE_SUBMENU_LEFT + ROUTE_MODE_SUBMENU_WIDTH > frameRight - FRAME_MARGIN
 
   return (
     <div
@@ -2087,7 +2106,7 @@ function RouteModeCascadeMenu({
       onContextMenu={(event) => event.preventDefault()}
       onPointerDown={(event) => event.stopPropagation()}
       onPointerLeave={() => setActiveSubmenu(null)}
-      style={{ left: x, top: y }}
+      style={{ left, top: y }}
     >
       <div className="line-map-cascade-menu line-map-cascade-menu--command-main">
         <div className="line-map-command-cascade-title">{panelCode}_TRAS_0001</div>
@@ -2117,7 +2136,7 @@ function RouteModeCascadeMenu({
           className={activeSubmenu === 'route' ? 'is-active' : undefined}
           onClick={(event) => {
             event.stopPropagation()
-            setActiveSubmenu((current) => current === 'route' ? null : 'route')
+            setActiveSubmenu('route')
           }}
           onPointerEnter={() => setActiveSubmenu('route')}
           type="button"
@@ -2149,7 +2168,10 @@ function RouteModeCascadeMenu({
         </button>
       </div>
       {activeSubmenu === 'route' ? (
-        <div className="line-map-cascade-menu line-map-cascade-menu--command-sub">
+        <div
+          className="line-map-cascade-menu line-map-cascade-menu--command-sub"
+          style={submenuOpensLeft ? { left: 1 - ROUTE_MODE_SUBMENU_WIDTH } : undefined}
+        >
           <button
             onClick={(event) => {
               event.stopPropagation()
@@ -2175,6 +2197,7 @@ function RouteModeCascadeMenu({
 }
 
 function RouteModeConfirmationDialog({
+  frameLeft,
   mode,
   onCancel,
   onConfirm,
@@ -2182,6 +2205,7 @@ function RouteModeConfirmationDialog({
   x,
   y,
 }: {
+  frameLeft: number
   mode: RouteControlMode
   onCancel: () => void
   onConfirm: () => void
@@ -2191,14 +2215,27 @@ function RouteModeConfirmationDialog({
 }) {
   const confirmationDrag = usePopupDrag()
   const command = mode === 'OCCA' ? 'AUTO' : 'MANUAL'
+  const [height, setHeight] = useState(ROUTE_MODE_CONFIRMATION_HEIGHT)
+  // Opens fully inside the map frame on every side.
+  const left = clamp(
+    x - 60,
+    frameLeft + FRAME_MARGIN,
+    frameLeft + MONITOR_WIDTH - ROUTE_MODE_CONFIRMATION_WIDTH - FRAME_MARGIN,
+  )
+  const top = clamp(Math.max(150, y - 150), FRAME_MARGIN, BODY_HEIGHT - height - FRAME_MARGIN)
 
   return (
     <div
       className="train-command-confirmation line-map-route-mode-confirmation"
       onPointerDown={(event) => event.stopPropagation()}
+      ref={(element) => {
+        if (element && element.offsetHeight !== height) {
+          setHeight(element.offsetHeight)
+        }
+      }}
       style={{
-        left: Math.max(40, x - 60),
-        top: Math.max(150, y - 150),
+        left,
+        top,
         ...confirmationDrag.style,
       }}
     >
@@ -2494,8 +2531,20 @@ function createTrainMarkerOffsets(trains: readonly TrainState[]) {
   return offsets
 }
 
+// At the top of the RT2 depot track the usual tag (above the train) would sit on
+// the RT2 label, so there the tag goes beside the track, to its left.
+const TRAIN_MARKER_BESIDE_TRACK_SEGMENT_IDS = new Set(['rail-652'])
+
+function isTrainMarkerBesideTrack(train: TrainState) {
+  return Boolean(train.occupancySegmentId && TRAIN_MARKER_BESIDE_TRACK_SEGMENT_IDS.has(train.occupancySegmentId))
+}
+
 function getTrainMarkerTop(train: TrainState) {
   const isLowerLaneTrain = train.y > (MAIN_UPPER_TRACK_Y + MAIN_LOWER_TRACK_Y) / 2
+
+  if (isTrainMarkerBesideTrack(train)) {
+    return train.y - 4
+  }
 
   return isLowerLaneTrain
     ? MAIN_LOWER_TRACK_Y + 36
@@ -2503,7 +2552,7 @@ function getTrainMarkerTop(train: TrainState) {
 }
 
 function getTrainMarkerLeft(train: TrainState) {
-  return train.x - 24
+  return isTrainMarkerBesideTrack(train) ? train.x - 62 : train.x - 24
 }
 
 function getTrainArrowColor(train: TrainState) {

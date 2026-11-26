@@ -19,6 +19,7 @@ import {
   createSignalRouteSetOverrideSegments,
   createSignalRouteUnsetOverrideSegments,
   getSignalRouteTargetTrain,
+  getSignalRouteStatusText,
   getSignalRouteTargetTrainForSession,
   hasSignalRouteCommand,
 } from '../../src/screens/line-map/signalRouteCommands'
@@ -164,4 +165,21 @@ function routeState(
   assert.deepEqual(getSignalRouteSetLabels('S700', unsetSession.lineMap), [])
   assert.deepEqual(getSignalRouteSetLabels('S709', unsetSession.lineMap), [])
   assert.equal(unsetSession.selectedTrainId, '314')
+}
+
+// Define Route Status box: about the selected row only, worded as on the client's
+// window, and only once that row's command has taken effect.
+{
+  const row = { commandAvailable: true, fleetStatus: 'Not Fleet' as const, lastCommand: null, routeLabel: 'Route R613_621', routeSet: false }
+
+  assert.equal(getSignalRouteStatusText({ ...row, routeLabel: '' }), '')
+  assert.equal(getSignalRouteStatusText(row), '', 'no command yet: blank, even if another route at the signal is set')
+  assert.equal(getSignalRouteStatusText({ ...row, commandAvailable: false }), 'Route command unavailable')
+  assert.equal(getSignalRouteStatusText({ ...row, lastCommand: { kind: 'Set', routeLabel: 'Route R613_617' } }), '', 'a command on another row')
+  assert.equal(getSignalRouteStatusText({ ...row, lastCommand: { kind: 'Set', routeLabel: 'Route R613_621' } }), '', 'refused or not yet set')
+  assert.equal(getSignalRouteStatusText({ ...row, lastCommand: { kind: 'Set', routeLabel: 'Route R613_621' }, routeSet: true }), 'Route Set\nCommand successful')
+  assert.equal(getSignalRouteStatusText({ ...row, lastCommand: { kind: 'Unset', routeLabel: 'Route R613_621' } }), 'Route Unset\nCommand successful')
+  assert.equal(getSignalRouteStatusText({ ...row, lastCommand: { kind: 'Unfleet', routeLabel: 'Route R613_621' }, routeSet: true }), 'Route Unfleet\nCommand successful')
+  assert.equal(getSignalRouteStatusText({ ...row, fleetStatus: 'Fleet', lastCommand: { kind: 'Fleet', routeLabel: 'Route R613_621' }, routeSet: true }), 'Route Fleet\nCommand successful')
+  assert.equal(getSignalRouteStatusText({ ...row, lastCommand: { kind: 'Fleet', routeLabel: 'Route R613_621' }, routeSet: true }), '', 'fleet not yet shown')
 }
