@@ -25,12 +25,37 @@ import type {
 // (sessionStreamWorker.ts, OCC-20); a browser without it opens one per window.
 // Monitor launches also travel over a SharedWorker and BroadcastChannel so the
 // three windows on one PC can open each other without the backend.
+//
+// Some PCs hold the event stream back (a security agent or proxy; SBST UAT,
+// 17 Dec). So a window fetches the session at once rather than waiting for
+// the stream; the shared stream gets 5 s to deliver, then the window opens
+// its own; if that does not deliver either, the window asks the server for
+// the session every 1.5 s ("slow connection") and tries a stream again in
+// the background every 15 s until one delivers (LINK_TIMING).
 
 const OCC_MONITOR_CHANNEL = 'sbs-occ-monitor-launch'
 const EVENTS_RETRY_MS = 2000
 // The server sends a heartbeat every 5 s; 12 s without any message (two
 // missed beats) means the link is lost even if the browser has not noticed.
 export const EVENTS_SILENCE_MS = 12_000
+
+export type LinkTiming = {
+  // Asking the server for the session while no stream delivers.
+  askEveryMs: number
+  // An unanswered ask counts as failed after this.
+  askTimeoutMs: number
+  // How long a stream gets to deliver its first message.
+  linkWaitMs: number
+  // While asking, the stream is tried again this often.
+  retryEveryMs: number
+}
+
+export const LINK_TIMING: LinkTiming = {
+  askEveryMs: 1500,
+  askTimeoutMs: 8000,
+  linkWaitMs: 5000,
+  retryEveryMs: 15_000,
+}
 
 type MonitorLaunchPayload = SessionMonitorLaunch & {
   type: 'monitor-launch:request'
@@ -91,8 +116,13 @@ type SessionClientOptions = {
   sessionRef?: string | null
   // The server stopped accepting this sign-in.
   onSignedOut?: () => void
+  // True while the window asks the server for the session because no event
+  // stream delivers on this computer; false once a stream delivers again.
+  onSlowLinkChange?: (slow: boolean) => void
   // This window's id; the server names the simulation owner by it.
   sourceId: string
+  // Tests only: shorter waits.
+  timing?: LinkTiming
   token: string
 }
 
@@ -111,7 +141,8 @@ function isMonitorLaunchMessage(message: { type?: string }): message is MonitorL
 }
 
 type SharedStreamEvent =
-  | { key: string; streamId: string; type: 'stream:open' }
+  // live: the stream has already delivered (a window joining a stream that is open).
+  | { key: string; live?: boolean; streamId: string; type: 'stream:open' }
   | { closed: boolean; key: string; type: 'stream:error' }
   | { data: string; key: string; type: 'stream:message' }
   | { key: string; type: 'stream:unsupported' }
@@ -120,7 +151,7 @@ function canShareStream() {
   return typeof window !== 'undefined' && 'SharedWorker' in window && Boolean(window.navigator.locks)
 }
 
-export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitorLaunchRequest, onSessionUnavailable, onSignedOut, onSnapshot, onUpdate, sessionRef = null, sourceId, token }: SessionClientOptions) {
+export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitorLaunchRequest, onSessionUnavailable, onSignedOut, onSlowLinkChange, onSnapshot, onUpdate, sessionRef = null, sourceId, timing = LINK_TIMING, token }: SessionClientOptions) {
   const backendBaseUrl = getOccBackendBaseUrl()
   const requestedSession = sessionRef
   let channel: BroadcastChannel | null = null
@@ -133,7 +164,11 @@ export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitor
   let shareStream = canShareStream()
   // The shared stream's id on the server (worker-made, "shared-..."), and the
   // last screen this window reported, to report again once that id is known.
+  // The window names the stream only once it delivers: the server closes the
+  // windows a stream carries when it closes, so a stream this window gives up
+  // on before it delivered never closes the window there.
   let sharedStreamId: string | null = null
+  let sharedStreamLive = false
   let lastScreen: ScreenRegistration | null = null
   let backendSse: SessionTransportHealth = backendBaseUrl === null ? 'UNAVAILABLE' : 'AVAILABLE'
   let broadcastChannel: SessionTransportHealth = 'UNAVAILABLE'
@@ -144,11 +179,56 @@ export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitor
   let reconnectTimer: number | undefined
   let lastEventAt = Date.now()
   let linkConnected: boolean | null = null
+  // A stream has delivered to this window at least once. Until then a stream
+  // that fails is not a lost link: the window still has its first snapshot
+  // and tries the next way (shared, own stream, asking).
+  let linkEverUp = false
+  let linkWaitTimer: number | undefined
+  // Asking: no stream delivers, so the window asks the server every
+  // askEveryMs and tries a stream again every retryEveryMs.
+  let asking = false
+  let askTimer: number | undefined
+  let lastAskStatus = 0
+  let retryTimer: number | undefined
+  let retrySource: EventSource | null = null
+  let retryWaitTimer: number | undefined
+  // The window's stream is one a retry found while asking: when it fails the
+  // window asks again rather than calling the link lost.
+  let retriedLink = false
+  // The window's own stream named this window (its sourceId) to the server.
+  let ownStreamOpened = false
+  let reportAgainTimer: number | undefined
+  let slowLink = false
+  // The session and version this window last had from the server, to ask for
+  // the whole session only when the server's has changed.
+  let knownSessionId: string | null = null
+  let knownVersion: number | null = null
 
   const setLink = (connected: boolean) => {
     if (linkConnected !== connected) {
       linkConnected = connected
       onLinkChange?.(connected)
+    }
+  }
+
+  // A stream failed: the link is lost once one has delivered (as before).
+  const streamDown = () => {
+    if (linkEverUp) {
+      setLink(false)
+    }
+  }
+
+  const setSlowLink = (slow: boolean) => {
+    if (slowLink !== slow) {
+      slowLink = slow
+      onSlowLinkChange?.(slow)
+    }
+  }
+
+  const remember = (message: { sessionId?: unknown; version?: unknown }) => {
+    if (typeof message.sessionId === 'string' && typeof message.version === 'number') {
+      knownSessionId = message.sessionId
+      knownVersion = message.version
     }
   }
 
@@ -220,7 +300,16 @@ export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitor
     const response = checkSignedIn(await fetch(apiUrl('/api/session'), { headers: { ...authHeader, accept: 'application/json' } }))
 
     if (response.ok) {
-      onSnapshot(await response.json() as SessionSnapshotMessage)
+      const message = await response.json() as SessionSnapshotMessage
+
+      remember(message)
+
+      // Asking, no heartbeat says when this window's clock has moved.
+      if (asking) {
+        checkClock(message.serverNow)
+      }
+
+      onSnapshot(message)
       return
     }
 
@@ -273,7 +362,7 @@ export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitor
       return
     }
 
-    const streamId = shareStream && sharedStreamId ? { streamId: sharedStreamId } : {}
+    const streamId = shareStream && sharedStreamId && sharedStreamLive ? { streamId: sharedStreamId } : {}
     const identity = getLessonIdentity?.() ?? null
 
     void postJson('/api/session/screens', { ...screen, ...streamId, ...(identity ?? {}), sourceId, transport: getTransportSnapshot() }).catch(() => {
@@ -281,10 +370,17 @@ export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitor
     })
   }
 
+  // The window's link delivered: no more waiting for it.
+  const linkDelivered = () => {
+    linkEverUp = true
+    window.clearTimeout(linkWaitTimer)
+  }
+
   const handleServerMessage = (data: string) => {
     const payload = JSON.parse(data) as ServerMessage
 
     lastEventAt = Date.now()
+    linkDelivered()
     setLink(true)
 
     if ('serverNow' in payload) {
@@ -294,24 +390,53 @@ export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitor
     if (isMonitorLaunchMessage(payload)) {
       acceptMonitorLaunchRequest(payload, 'backend')
     } else if (payload.type === 'session:snapshot') {
+      remember(payload)
       onSnapshot(payload)
     } else if (payload.type === 'session:update') {
+      remember(payload)
       onUpdate(payload)
     }
   }
 
+  // A stream gets linkWaitMs to deliver its first message (opened is not
+  // enough: something on the way may hold back what follows), then `next`.
+  // Only until a stream has delivered to this window once: after that a
+  // failed stream is a lost link, as before.
+  const waitForLink = (next: () => void) => {
+    window.clearTimeout(linkWaitTimer)
+
+    if (linkEverUp) {
+      return
+    }
+
+    linkWaitTimer = window.setTimeout(() => {
+      if (!closed && !linkEverUp) {
+        next()
+      }
+    }, timing.linkWaitMs)
+  }
+
   const connectEvents = () => {
-    if (backendBaseUrl === null || !('EventSource' in window)) {
+    if (backendBaseUrl === null) {
       backendSse = 'UNAVAILABLE'
+      return
+    }
+
+    // No event streams in this browser: it asks.
+    if (!('EventSource' in window)) {
+      backendSse = 'UNAVAILABLE'
+      startAsking()
       return
     }
 
     if (shareStream) {
       connectSharedEvents()
+      waitForLink(fallBackToDirect)
       return
     }
 
     connectDirectEvents()
+    waitForLink(startAsking)
   }
 
   // Joins this profile's stream for the exercise (OCC-20).
@@ -342,10 +467,23 @@ export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitor
 
     streamPort = port
     lastEventAt = Date.now()
+
+    // The stream delivers: the server is told which stream carries this
+    // window (once per stream).
+    const sharedDelivered = () => {
+      if (!sharedStreamLive) {
+        sharedStreamLive = true
+
+        if (lastScreen) {
+          reportScreen(lastScreen)
+        }
+      }
+    }
+
     port.onmessage = (event: MessageEvent<SharedStreamEvent>) => {
       const message = event.data
 
-      if (closed || message.key !== streamKey) {
+      if (closed || message.key !== streamKey || streamPort !== port) {
         return
       }
 
@@ -356,13 +494,17 @@ export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitor
         lastEventAt = Date.now()
 
         // The server closes this window if its stream closes for good (the
-        // browser closed or crashed): tell it which stream carries it.
+        // browser closed or crashed): it is told which stream carries it
+        // once that stream delivers.
         if (sharedStreamId !== message.streamId) {
           sharedStreamId = message.streamId
+          sharedStreamLive = false
+        }
 
-          if (lastScreen) {
-            reportScreen(lastScreen)
-          }
+        // Joined a stream that already delivers.
+        if (message.live) {
+          linkDelivered()
+          sharedDelivered()
         }
 
         void syncClock()
@@ -370,8 +512,9 @@ export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitor
         void fetchSnapshot().catch(() => undefined)
       } else if (message.type === 'stream:message') {
         handleServerMessage(message.data)
+        sharedDelivered()
       } else {
-        setLink(false)
+        streamDown()
         backendSse = message.closed ? 'ERROR' : 'AVAILABLE'
       }
     }
@@ -402,7 +545,8 @@ export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitor
     releaseStreamLock = null
   }
 
-  // The worker could not start or cannot hold streams: this window opens its own.
+  // The worker could not start, cannot hold streams, or its stream did not
+  // deliver in time: this window opens its own.
   const fallBackToDirect = () => {
     if (!shareStream) {
       return
@@ -411,12 +555,17 @@ export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitor
     shareStream = false
     leaveSharedStream()
 
-    if (!closed) {
+    if (!closed && !asking) {
       connectDirectEvents()
+      waitForLink(startAsking)
     }
   }
 
   const connectDirectEvents = () => {
+    if (closed || asking) {
+      return
+    }
+
     try {
       const eventUrl = new URL(apiUrl('/api/session/events'))
 
@@ -424,6 +573,7 @@ export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitor
       // EventSource cannot send headers, so the stream takes the token in its address.
       eventUrl.searchParams.set('token', token)
       eventSource = new EventSource(eventUrl.toString())
+      ownStreamOpened = true
       lastEventAt = Date.now()
       eventSource.onopen = () => {
         backendSse = 'CONNECTED'
@@ -431,7 +581,7 @@ export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitor
         void syncClock()
       }
       eventSource.onerror = () => {
-        setLink(false)
+        streamDown()
 
         if (eventSource?.readyState !== EventSource.CLOSED) {
           backendSse = 'AVAILABLE'
@@ -452,6 +602,183 @@ export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitor
     } catch {
       backendSse = 'ERROR'
       eventSource = null
+    }
+  }
+
+  // Asks the server whether the session changed, and for the whole session
+  // when it did. A server that answers is a link; one that does not is a lost
+  // link, as a failed stream is.
+  const ask = async () => {
+    askTimer = undefined
+
+    if (closed || !asking) {
+      return
+    }
+
+    try {
+      const response = checkSignedIn(await fetch(apiUrl('/api/session/status'), {
+        headers: { ...authHeader, accept: 'application/json' },
+        signal: AbortSignal.timeout(timing.askTimeoutMs),
+      }))
+
+      if (response.status === 401) {
+        return
+      }
+
+      // 403: the server has no session for this window to show (another
+      // trainee's); the snapshot request says why, once.
+      if (!response.ok && response.status !== 403) {
+        throw new Error(`Backend status failed (${response.status}).`)
+      }
+
+      const status = response.ok ? await response.json() as { sessionId?: unknown; version?: unknown } : null
+      const changed = status
+        ? (status.sessionId ?? null) !== knownSessionId || (status.version ?? null) !== knownVersion
+        : lastAskStatus !== response.status
+
+      lastAskStatus = response.status
+
+      if (changed) {
+        await fetchSnapshot()
+      }
+
+      if (asking) {
+        setLink(true)
+      }
+    } catch {
+      if (asking && !closed) {
+        setLink(false)
+      }
+    } finally {
+      if (asking && !closed && askTimer === undefined) {
+        askTimer = window.setTimeout(() => void ask(), timing.askEveryMs)
+      }
+    }
+  }
+
+  // No stream delivers on this computer: the window asks the server instead
+  // and tries a stream again in the background.
+  const startAsking = () => {
+    if (closed || asking) {
+      return
+    }
+
+    asking = true
+    window.clearTimeout(linkWaitTimer)
+    window.clearTimeout(reconnectTimer)
+    shareStream = false
+    leaveSharedStream()
+    eventSource?.close()
+    eventSource = null
+    retriedLink = false
+    backendSse = 'ERROR'
+    setSlowLink(true)
+    void syncClock()
+
+    // The window's own stream named it to the server, which closes the window
+    // when that stream closes: it reports in again once that has happened.
+    if (ownStreamOpened && lastScreen) {
+      ownStreamOpened = false
+      window.clearTimeout(reportAgainTimer)
+      reportAgainTimer = window.setTimeout(() => {
+        if (lastScreen && !closed) {
+          reportScreen(lastScreen)
+        }
+      }, EVENTS_RETRY_MS)
+    }
+
+    lastAskStatus = 0
+    void ask()
+    retryTimer = window.setTimeout(retryLink, timing.retryEveryMs)
+  }
+
+  // A stream that delivers again ends the asking.
+  const stopAsking = () => {
+    asking = false
+    window.clearTimeout(askTimer)
+    askTimer = undefined
+    window.clearTimeout(retryTimer)
+    setSlowLink(false)
+  }
+
+  // Tries a stream again while asking. It names no window, so the server never
+  // closes this window when a try is given up. One that delivers becomes the
+  // window's stream.
+  const retryLink = () => {
+    if (closed || !asking || !('EventSource' in window)) {
+      return
+    }
+
+    const eventUrl = new URL(apiUrl('/api/session/events'))
+
+    // EventSource cannot send headers, so the stream takes the token in its address.
+    eventUrl.searchParams.set('token', token)
+
+    let source: EventSource
+
+    try {
+      source = new EventSource(eventUrl.toString())
+    } catch {
+      retryTimer = window.setTimeout(retryLink, timing.retryEveryMs)
+      return
+    }
+
+    const giveUp = () => {
+      if (retrySource !== source) {
+        return
+      }
+
+      source.close()
+      retrySource = null
+      window.clearTimeout(retryWaitTimer)
+
+      if (asking && !closed) {
+        retryTimer = window.setTimeout(retryLink, timing.retryEveryMs)
+      }
+    }
+
+    retrySource = source
+    retryWaitTimer = window.setTimeout(giveUp, timing.linkWaitMs)
+    source.onerror = () => {
+      if (source.readyState === EventSource.CLOSED) {
+        giveUp()
+      }
+    }
+    source.onmessage = (event: MessageEvent<string>) => {
+      if (retrySource !== source) {
+        return
+      }
+
+      retrySource = null
+      window.clearTimeout(retryWaitTimer)
+      stopAsking()
+      retriedLink = true
+      eventSource = source
+      backendSse = 'CONNECTED'
+      source.onerror = () => askAgain()
+      source.onmessage = (next: MessageEvent<string>) => handleServerMessage(next.data)
+      void syncClock()
+      handleServerMessage(event.data)
+    }
+  }
+
+  // The stream a retry found failed: the window asks again.
+  const askAgain = () => {
+    if (!retriedLink || closed) {
+      return
+    }
+
+    eventSource?.close()
+    eventSource = null
+    startAsking()
+  }
+
+  // A window asking checks at once when it is looked at again (a hidden
+  // window's timers may run late).
+  const askWhenShown = () => {
+    if (asking && document.visibilityState === 'visible' && askTimer !== undefined) {
+      window.clearTimeout(askTimer)
+      void ask()
     }
   }
 
@@ -492,9 +819,12 @@ export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitor
     }
   }
 
+  // The session at once, whatever the stream does (SBST UAT, 17 Dec).
+  void fetchSnapshot().catch(() => undefined)
   connectEvents()
   connectSharedWorker()
   connectBroadcastChannel()
+  document.addEventListener('visibilitychange', askWhenShown)
 
   const watchdog = window.setInterval(() => {
     if (closed || Date.now() - lastEventAt <= EVENTS_SILENCE_MS) {
@@ -502,13 +832,15 @@ export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitor
     }
 
     if (streamPort) {
-      setLink(false)
+      streamDown()
       backendSse = 'ERROR'
       // The worker reconnects the shared stream once for all its windows.
       streamPort.postMessage({ key: streamKey, type: 'stream:restart' })
       lastEventAt = Date.now()
+    } else if (eventSource && retriedLink) {
+      askAgain()
     } else if (eventSource) {
-      setLink(false)
+      streamDown()
       backendSse = 'ERROR'
       eventSource.close()
       window.clearTimeout(reconnectTimer)
@@ -520,8 +852,15 @@ export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitor
     close: () => {
       closed = true
       window.clearTimeout(reconnectTimer)
+      window.clearTimeout(linkWaitTimer)
+      window.clearTimeout(askTimer)
+      window.clearTimeout(retryTimer)
+      window.clearTimeout(retryWaitTimer)
+      window.clearTimeout(reportAgainTimer)
       window.clearInterval(watchdog)
+      document.removeEventListener('visibilitychange', askWhenShown)
       eventSource?.close()
+      retrySource?.close()
       leaveSharedStream()
       worker?.port.close()
       channel?.close()

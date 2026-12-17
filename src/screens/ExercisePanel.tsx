@@ -8,7 +8,7 @@ import { nelTimetableOptions } from '../data/nelTimetable'
 import type { NelTimetableName } from '../data/nelTimetable'
 import type { ExerciseSummary, TraineeAccount } from '../exerciseClient'
 import { formatDuration, getRunId, toClockTime } from '../history'
-import { CONNECTING_TEXT } from '../monitorLock'
+import { CONNECTING_TEXT, SLOW_LINK_TEXT } from '../monitorLock'
 import { getRunWindowsKey } from '../runWindows'
 import { categoriseScenarioEvidence } from '../iosEvidenceTrail'
 import { getScenarioTaskOwner, getScenarioTaskPlaceTag } from '../iosScenarioRoles'
@@ -180,7 +180,7 @@ function ExercisePanel({
 }: ExercisePanelProps) {
   // By code, as the exercise's monitors and report ask for it, so this browser
   // shares one event stream for the exercise (OCC-20).
-  const { dispatch: dispatchCommand, linkLost, session, synced, unavailable } = useOccSession(getActor, token, onSignedOut, exercise?.code ?? null)
+  const { dispatch: dispatchCommand, linkLost, session, slowLink, synced, unavailable } = useOccSession(getActor, token, onSignedOut, exercise?.code ?? null)
   const [commandProblem, setCommandProblem] = useState('')
   // After Stop: where the run went. (An ended run's result comes from the session.)
   const [endCue, setEndCue] = useState<{ kind: 'stopped'; runId?: string } | null>(null)
@@ -561,6 +561,8 @@ function ExercisePanel({
 
   if (linkLost) {
     notices.push({ body: 'Connection to the training server lost. Reconnecting…', id: 'link', tone: 'warning' })
+  } else if (slowLink) {
+    notices.push({ body: SLOW_LINK_TEXT, id: 'slow-link', tone: 'info' })
   }
 
   if (endCue && !commandProblem) {

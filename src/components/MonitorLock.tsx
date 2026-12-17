@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getMonitorLinkNote, getMonitorOverlayVariant, getMonitorOverlayView } from '../monitorLock'
+import { getMonitorLinkNote, getMonitorOverlayVariant, getMonitorOverlayView, getSlowLinkNote } from '../monitorLock'
 import type { MonitorName, MonitorOverlayView } from '../monitorLock'
 import { serverNowMs } from '../serverTime'
 import type { OccSessionState } from '../types'
@@ -11,6 +11,8 @@ type MonitorLockProps = {
   // ended: their own run in My runs (History). Without it, no link.
   resultHref?: string
   session: OccSessionState
+  // The window asks the server for the session (no event stream reaches this computer).
+  slowLink?: boolean
   // The window has the server's session (false: still connecting).
   synced: boolean
   unavailable?: string | null
@@ -88,7 +90,7 @@ export function MonitorOverlay({ resultHref, view }: { resultHref?: string; view
 
 // The overlay on a trainee monitor, from the server's session. Without it
 // (a running lesson), the other monitors note a lost Line Map (input stays).
-export default function MonitorLock({ linkLost, monitor, resultHref, session, synced, unavailable }: MonitorLockProps) {
+export default function MonitorLock({ linkLost, monitor, resultHref, session, slowLink = false, synced, unavailable }: MonitorLockProps) {
   // Presence goes stale with time, not only with new snapshots.
   const [nowMs, setNowMs] = useState(() => serverNowMs())
 
@@ -99,14 +101,23 @@ export default function MonitorLock({ linkLost, monitor, resultHref, session, sy
   }, [])
 
   const view = getMonitorOverlayView({ linkLost, nowMs, session, synced, unavailable, variant: getMonitorOverlayVariant(monitor) })
+  const lineMapNote = view ? undefined : getMonitorLinkNote(session, monitor, linkLost, nowMs)
+  // The lost Line Map comes first: one note at a time.
+  const slowNote = lineMapNote ? undefined : getSlowLinkNote(slowLink, synced, linkLost)
+  const slow = slowNote
+    ? <div aria-live="polite" className="monitor-lock-banner is-link-note" data-testid="monitor-slow-note" role="status">{slowNote}</div>
+    : null
 
   if (!view) {
-    const note = getMonitorLinkNote(session, monitor, linkLost, nowMs)
-
-    return note
-      ? <div aria-live="polite" className="monitor-lock-banner is-link-note" data-testid="monitor-link-note" role="status">{note}</div>
-      : null
+    return lineMapNote
+      ? <div aria-live="polite" className="monitor-lock-banner is-link-note" data-testid="monitor-link-note" role="status">{lineMapNote}</div>
+      : slow
   }
 
-  return <MonitorOverlay resultHref={resultHref} view={view} />
+  return (
+    <>
+      <MonitorOverlay resultHref={resultHref} view={view} />
+      {slow}
+    </>
+  )
 }

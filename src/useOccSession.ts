@@ -88,6 +88,9 @@ export function useOccSession(
   const [unavailable, setUnavailable] = useState<string | null>(null)
   // The link to the server is lost (a failed send, a closed or silent stream).
   const [linkLost, setLinkLost] = useState(false)
+  // No event stream delivers on this computer: the window asks the server for
+  // the session instead (sessionClient.ts) and says so.
+  const [slowLink, setSlowLink] = useState(false)
   const [sourceId] = useState(createSourceId)
   const [firstSnapshot] = useState(createSignal)
   const serverRef = useRef<ServerState>({ session, sessionId: null, version: 0 })
@@ -190,6 +193,7 @@ export function useOccSession(
       },
       onSignedOut: () => onSignedOutRef.current?.(),
       onSessionUnavailable: setUnavailable,
+      onSlowLinkChange: setSlowLink,
       onSnapshot: applySnapshot,
       onUpdate: applyUpdate,
       sessionRef,
@@ -201,6 +205,7 @@ export function useOccSession(
     return () => {
       clientRef.current?.close()
       clientRef.current = null
+      setSlowLink(false)
     }
   }, [applySnapshot, applyUpdate, sessionRef, sourceId, token])
 
@@ -327,6 +332,7 @@ export function useOccSession(
     dispatch,
     isSimulationOwner,
     linkLost: backendEnabled && linkLost,
+    slowLink: backendEnabled && slowLink,
     synced,
     unavailable,
     registerScreen,

@@ -15,7 +15,9 @@ type StreamRequest =
 type StreamEvent =
   // streamId: the stream's own id on the server; windows name it when they
   // report in, so the server can close them if the stream closes for good.
-  | { key: string; streamId: string; type: 'stream:open' }
+  // live: the stream has delivered since it opened (told to a window that
+  // joins it then, which would otherwise wait for the next message).
+  | { key: string; live?: boolean; streamId: string; type: 'stream:open' }
   | { closed: boolean; key: string; type: 'stream:error' }
   | { data: string; key: string; type: 'stream:message' }
   // This browser has no event streams in workers: the window opens its own.
@@ -27,6 +29,8 @@ type SharedWorkerConnectEvent = MessageEvent & {
 
 type SharedStream = {
   connected: boolean
+  // A message has arrived since the stream last opened.
+  delivered: boolean
   lastEventAt: number
   ports: Set<MessagePort>
   retryTimer?: ReturnType<typeof setTimeout>
@@ -68,6 +72,7 @@ function connect(key: string) {
   stream.source?.close()
   clearTimeout(stream.retryTimer)
   stream.connected = false
+  stream.delivered = false
   stream.lastEventAt = Date.now()
 
   const url = new URL(stream.url)
@@ -84,11 +89,13 @@ function connect(key: string) {
   }
   source.onmessage = (event: MessageEvent<string>) => {
     stream.connected = true
+    stream.delivered = true
     stream.lastEventAt = Date.now()
     broadcast(key, { data: event.data, key, type: 'stream:message' })
   }
   source.onerror = () => {
     stream.connected = false
+    stream.delivered = false
 
     const closed = source.readyState === EventSource.CLOSED
 
@@ -168,7 +175,7 @@ workerScope.onconnect = (event: SharedWorkerConnectEvent) => {
         existing.ports.add(port)
 
         if (existing.connected) {
-          post(port, { key: message.key, streamId: existing.streamId, type: 'stream:open' })
+          post(port, { key: message.key, live: existing.delivered, streamId: existing.streamId, type: 'stream:open' })
         }
 
         return
@@ -176,6 +183,7 @@ workerScope.onconnect = (event: SharedWorkerConnectEvent) => {
 
       streams.set(message.key, {
         connected: false,
+        delivered: false,
         lastEventAt: Date.now(),
         ports: new Set([port]),
         source: null,

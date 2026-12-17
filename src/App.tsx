@@ -293,6 +293,7 @@ function App() {
     requestMonitorPeerLaunch,
     session,
     simulate,
+    slowLink,
     subscribeMonitorLaunch,
     synced,
     unavailable,
@@ -305,7 +306,7 @@ function App() {
   // a trainer opening a monitor gets none. The coach hides while it shows.
   const monitorLocked = user?.role !== 'trainer' && isMonitorOverlayShown(session, linkLost)
   const monitorLock = (monitor: MonitorName) => (
-    user?.role === 'trainer' ? null : <MonitorLock linkLost={linkLost} monitor={monitor} resultHref={user ? `/history?run=${encodeURIComponent(getRunId(getSessionId(session), session.sessionMeta.startedAt))}` : undefined} session={session} synced={synced} />
+    user?.role === 'trainer' ? null : <MonitorLock linkLost={linkLost} monitor={monitor} slowLink={slowLink} resultHref={user ? `/history?run=${encodeURIComponent(getRunId(getSessionId(session), session.sessionMeta.startedAt))}` : undefined} session={session} synced={synced} />
   )
   const trainingCoach = (monitor: MonitorName) => (
     monitorLocked ? null : <TrainingCoach feedback={feedback} linkLost={linkLost} lockShown={user?.role !== 'trainer'} monitor={monitor} onAidUsed={recordAidUse} onDismissFeedback={clearFeedback} session={session} />

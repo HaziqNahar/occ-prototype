@@ -27,13 +27,16 @@ try {
   assert.equal(command.status, 404)
 
   // A screen opened now waits; it gets the session once the trainer creates it.
+  // Its stream says something at once (a heartbeat, long before the next), so
+  // the window knows the stream reaches it (src/sessionClient.ts).
   const events = await server.openEvents()
 
   await new Promise((resolve) => setTimeout(resolve, 200))
   assert.equal(events.messages.filter((message) => message.type === 'session:snapshot').length, 0)
+  assert.deepEqual(events.messages.map((message) => message.type as string), ['heartbeat'])
   assert.equal((await server.post('/api/sessions', {})).status, 201)
 
-  const [snapshot] = await events.waitFor(1) as SessionSnapshotMessage[]
+  const snapshot = (await events.waitFor(2)).find((message) => message.type === 'session:snapshot') as SessionSnapshotMessage
   const created = await health(server.baseUrl)
 
   assert.equal(snapshot.type, 'session:snapshot')

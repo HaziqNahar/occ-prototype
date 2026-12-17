@@ -26,6 +26,15 @@ export const CONNECTING_TEXT = 'Connecting to the training server…'
 // A trainee monitor waiting for its first copy of the session (its overlay).
 export const MONITOR_CONNECTING_TEXT = 'Connecting to training session…'
 export const LINK_LOST_TEXT = 'Connection lost. Reconnecting…'
+// No event stream reaches this computer: the window asks the server for the
+// session every second or two instead (sessionClient.ts).
+export const SLOW_LINK_TEXT = 'Slow connection on this computer'
+
+// The slow-connection note, while the window shows the server's session and
+// the link is not lost (that says more).
+export function getSlowLinkNote(slowLink: boolean, synced: boolean, linkLost: boolean) {
+  return slowLink && synced && !linkLost ? SLOW_LINK_TEXT : undefined
+}
 
 const RESULT_WORDS: Record<RunOutcome['result'], string> = {
   FAIL: 'Fail',

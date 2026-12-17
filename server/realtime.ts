@@ -125,8 +125,14 @@ export class RealtimeHub {
     this.clients.add(client)
     recordTransportEvent('sse_connected', { detail: 'Browser opened backend event stream.', sourceId: options.sourceId, transport: 'backend' })
 
+    // Every stream delivers a message at once: a window gives a stream that
+    // stays silent a few seconds before it asks the server instead
+    // (src/sessionClient.ts), so one with no session yet must not wait for the
+    // first heartbeat.
     if (snapshot) {
       writeSse(response, snapshot)
+    } else {
+      writeSse(response, { serverNow: serverNowMs(), type: 'heartbeat' })
     }
 
     // A message rather than a comment, so screens can tell a silent dead link from a quiet session.
