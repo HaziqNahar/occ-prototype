@@ -57,8 +57,9 @@ assert.deepEqual(
   })),
   [
     {
-      destinationPoint: 'PGL',
-      destinationTime: '6:21:57',
+      // PDF page 1 (and page 2's top PGCS row): 1010 and 1012 run on to PGCS.
+      destinationPoint: 'PGCS',
+      destinationTime: '6:24:06',
       originPoint: 'HBFN',
       originTime: '5:47:50',
       stationTime: '6:19:01',
@@ -75,8 +76,8 @@ assert.deepEqual(
       train: '337',
     },
     {
-      destinationPoint: 'PGL',
-      destinationTime: '6:26:27',
+      destinationPoint: 'PGCS',
+      destinationTime: '6:28:36',
       originPoint: 'HBFN',
       originTime: '5:52:20',
       stationTime: '6:23:31',

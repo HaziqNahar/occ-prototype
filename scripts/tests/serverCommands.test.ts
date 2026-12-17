@@ -7,7 +7,7 @@ import type { SessionSnapshotMessage, SessionUpdateMessage } from '../../src/ses
 import { applySessionDelta } from '../../src/session-commands/sessionDelta'
 import { NO_TRAINEE_REASON } from '../../src/session-commands/runGuards'
 import { getAlarmRowKey } from '../../src/session-commands/types'
-import { scoreTrainingScenario } from '../../src/trainingScenarios'
+import { getRunId } from '../../src/history'
 import { startBackend, stopBackend, testTrainee, testTrainer } from './support/backend'
 
 // The server is the only writer: screens send commands, the server validates,
@@ -73,9 +73,13 @@ try {
 
   assert.deepEqual(rebuilt, current.session, 'a screen rebuilds exactly the server session from the delta')
   assert.equal(current.session.activeScenario.id, 'psd-fault-obstructed')
+  assert.equal(current.session.scenarioMode, 'READY')
+  assert.equal((await server.command(testTrainer, { type: 'START_SCENARIO' })).body.accepted, true)
 
   // Scored trainee actions.
-  const incidentAlarm = current.session.alarmSummaryRows.find((row) => row.scenarioAlarm)!
+  // The incident happens at Start, not at Load.
+  assert.equal(current.session.alarmSummaryRows.some((row) => row.scenarioAlarm), false, 'no incident alarm before Start')
+  const incidentAlarm = (await server.snapshot()).session.alarmSummaryRows.find((row) => row.scenarioAlarm)!
 
   await server.command(testTrainee, { trainId: '345', type: 'SELECT_TRAIN', view: 'menu' })
 
@@ -84,17 +88,22 @@ try {
   assert.equal(ack.body.accepted, true)
   assert.equal((await server.snapshot()).session.scenarioTasks.ackAlarm, true)
 
-  // Train simulation may move the train but cannot change its door state or the checklist.
+  // Train simulation may move a timetable train but cannot change its door
+  // state or the checklist, and cannot move the fault train (the server's).
+  const before345 = (await server.snapshot()).session.trains.find((train) => train.id === '345')!
+
   await server.command(testTrainee, {
     patch: {
       platformDoorStates: { set: { 'SER-SB': { platformCode: 'SER', status: 'CYCLING', track: 'SB', trainId: '345', updatedAt: 1 } } },
-      trains: [{ doorFailureState: 'DOOR_ISOLATED', id: '345', x: 4321 } as never],
+      trains: [{ doorFailureState: 'DOOR_ISOLATED', id: '317', x: 4321 } as never, { id: '345', x: 4321 }],
     },
     type: 'SIM_UPDATE',
   })
 
   const afterSim = (await server.snapshot()).session
-  const simTrain = afterSim.trains.find((train) => train.id === '345')
+  const simTrain = afterSim.trains.find((train) => train.id === '317')
+
+  assert.equal(afterSim.trains.find((train) => train.id === '345')?.x, before345.x, 'the fault train stays where the server has it')
 
   assert.equal(simTrain?.x, 4321)
   assert.equal(simTrain?.doorFailureState, undefined)
@@ -111,20 +120,22 @@ try {
   const log = await server.getJson<{ actions: Array<{ accepted: number; action_type: string; actor: string; actor_role: string; kind: string }> }>('/api/session/actions')
   const commands = log.actions.filter((entry) => entry.kind === 'command')
 
-  assert.deepEqual(commands.map((entry) => entry.action_type), ['LOAD_SCENARIO', 'LOAD_SCENARIO', 'TRAINEE_JOIN', 'LOAD_SCENARIO', 'SELECT_TRAIN', 'ACK_ALARMS'])
-  assert.deepEqual(commands.map((entry) => entry.accepted), [0, 0, 1, 1, 1, 1])
-  assert.deepEqual(commands.map((entry) => entry.actor_role), ['trainee', 'trainer', 'trainee', 'trainer', 'trainee', 'trainee'])
-  assert.equal(commands[5].actor, 'Alex Tan')
+  assert.deepEqual(commands.map((entry) => entry.action_type), ['LOAD_SCENARIO', 'LOAD_SCENARIO', 'TRAINEE_JOIN', 'LOAD_SCENARIO', 'START_SCENARIO', 'SELECT_TRAIN', 'ACK_ALARMS'])
+  assert.deepEqual(commands.map((entry) => entry.accepted), [0, 0, 1, 1, 1, 1, 1])
+  assert.deepEqual(commands.map((entry) => entry.actor_role), ['trainee', 'trainer', 'trainee', 'trainer', 'trainer', 'trainee', 'trainee'])
+  assert.equal(commands[6].actor, 'Alex Tan')
 
   // Reports are scored by the server; a browser can only add notes.
-  const archived = await server.post('/api/reports', { notes: 'Good alarm handling.', summary: { result: 'PASS', score: 100 } })
-  const report = (await archived.json()) as { report: { id: string; notes: string; summary: { result: string; score: number } } }
-  const expected = scoreTrainingScenario((await server.snapshot()).session)
+  const going = await server.snapshot()
+  const archived = await server.post('/api/reports', { notes: 'Good alarm handling.', runId: getRunId(going.sessionId, going.session.sessionMeta.startedAt), summary: { result: 'PASS', score: 100 }, version: 0 })
+  const report = (await archived.json()) as { record: { notes: string }; run: { completed: boolean; notes: string; result: string } }
 
   assert.equal(archived.status, 201)
-  assert.equal(report.report.notes, 'Good alarm handling.')
-  assert.equal(report.report.summary.score, expected.score)
-  assert.equal(report.report.summary.result, 'IN PROGRESS')
+  assert.equal(report.record.notes, 'Good alarm handling.')
+  assert.equal(report.run.notes, 'Good alarm handling.')
+  // The summary is the server's: a run still going (not completed), not the PASS sent.
+  assert.equal(report.run.result, 'STOPPED')
+  assert.equal(report.run.completed, false)
 
   // A reset starts a new session with a new code; open screens move to it.
   const reset = await server.command(testTrainer, { timetableName: first.session.timetableName, trainingMode: 'PRACTICE', type: 'RESET_SESSION' })

@@ -13,6 +13,12 @@ const BASE_LINE_MAP_RAIL_VISUAL_STATUSES = {
   'rail-416': 'UNSET',
   'rail-418': 'UNSET',
   'rail-420': 'UNSET',
+  // BGK main line blocks either side of the RT1/RT2 crossings.
+  'rail-609': 'UNSET',
+  'rail-611': 'UNSET',
+  // BGK RT2 (tracks 652 and 650): yellow on the Line 03 reference, like RT1 and RT3.
+  'rail-650': 'UNSET',
+  'rail-652': 'UNSET',
   'rail-653': 'UNSET',
   'rail-655': 'UNSET',
   'rail-661': 'UNSET',
@@ -45,12 +51,6 @@ export function getLineMapBaseRailVisualState(segmentId: string) {
   const status = BASE_LINE_MAP_RAIL_VISUAL_STATUSES[segmentId as keyof typeof BASE_LINE_MAP_RAIL_VISUAL_STATUSES]
 
   return status ? createBaseRailVisualState(segmentId, status) : undefined
-}
-
-// A main line block nobody has routed or occupied yet. In normal service the
-// SCADA shows these white; sidings and depot links stay yellow.
-export function isIdleMainlineRailVisualState(state: LineMapRuntimeState['routeSegments'][string] | undefined) {
-  return Boolean(state && BASE_ACTIVE_STRAIGHT_RAIL_IDS.has(state.segmentId) && isLineMapBaseRailVisualState(state))
 }
 
 export function isLineMapBaseRailVisualState(state: LineMapRuntimeState['routeSegments'][string] | undefined) {

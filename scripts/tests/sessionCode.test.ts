@@ -49,8 +49,8 @@ assert.match(createResetSessionState('PRACTICE', 1, 2).sessionMeta.code, /^[A-Z2
     // Loading on another timetable rebuilds the trains but keeps the class's code.
     await server.command(testTrainer, {
       duration: '06:00',
-      incident: 'Train launch',
-      kind: 'TRAIN_LAUNCH',
+      incident: 'Door fault',
+      kind: 'DOOR_FAULT',
       timetableName: otherTimetable,
       trainingMode: 'PRACTICE',
       type: 'LOAD_SCENARIO',

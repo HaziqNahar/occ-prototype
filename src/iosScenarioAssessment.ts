@@ -18,10 +18,9 @@ export type ScenarioAssessmentRow = TrainingScenarioTaskDefinition & {
   evidenceCount: number
   latestEvidence?: ScenarioEvidence
   owner: ScenarioTaskOwner
-  scoreContribution: number
   stage: ScenarioTaskStage
   stageLabel: string
-  statusLabel: 'Open' | 'Verified' | 'Scored'
+  statusLabel: 'Open' | 'Verified' | 'Done'
   validationMode: ScenarioTaskValidationMode
 }
 
@@ -82,7 +81,7 @@ export function getScenarioAssessmentRows(session: OccSessionState): ScenarioAss
     const matchingEvidence = session.evidenceLog.filter((evidence) => evidenceMatchesTask(task, evidence))
     const owner = getScenarioTaskOwner(task.monitor)
     const statusLabel = task.complete
-      ? session.scenarioMode === 'COMPLETE' ? 'Scored' : 'Verified'
+      ? session.scenarioMode === 'COMPLETE' ? 'Done' : 'Verified'
       : 'Open'
 
     return {
@@ -92,7 +91,6 @@ export function getScenarioAssessmentRows(session: OccSessionState): ScenarioAss
       evidenceCount: matchingEvidence.length,
       latestEvidence: matchingEvidence[0],
       owner,
-      scoreContribution: task.complete ? task.weight : 0,
       stageLabel: getScenarioTaskStageLabel(task.stage),
       statusLabel,
       validationMode: getScenarioTaskValidationMode(task),

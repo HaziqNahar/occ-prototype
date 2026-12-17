@@ -4,7 +4,7 @@ import type { SessionActor, SessionCommand } from '../../src/session-commands/ty
 import { isWrongAction } from '../../src/scenario'
 import { getSignalRouteSetLabels } from '../../src/screens/line-map/signalRouteState'
 import { createInitialSession } from '../../src/sessionState'
-import { getEligibleLaunchScenarioTargetOptions } from '../../src/trainingScenarios'
+import { getLaunchLessonTrain } from '../../src/training-scenarios/launchLesson'
 import type { TrainingScenarioKind } from '../../src/training-scenarios/types'
 import {
   formatWrongChoiceReason,
@@ -15,6 +15,11 @@ import {
   WRONG_CHOICE_MODE,
 } from '../../src/training-scenarios/wrongChoiceAlerts'
 import type { OccSessionState } from '../../src/types'
+import { hms, startRun, tickTo } from './support/lesson'
+import { setWrongCommandChecksForTests } from '../../src/training-scenarios/wrongCommand'
+
+// This test runs a lesson's commands in any order: the wrong-command rule is off.
+setWrongCommandChecksForTests(false)
 
 // The procedure's "pop-up window alert if select wrongly" checks (Launch 4, 5,
 // 10; Withdrawal 2, 7, 11, 13), in block and allow mode.
@@ -38,10 +43,11 @@ function apply(session: OccSessionState, command: SessionCommand, actor = traine
   return result.session
 }
 
+// Load, then the trainer's Start.
 function load(kind: TrainingScenarioKind, incident: string) {
   const session = createInitialSession()
 
-  return apply(session, {
+  return startRun(apply(session, {
     duration: '06:00',
     faultLocation: { station: 'SER', track: 'SB', trainId: '345' },
     incident,
@@ -49,28 +55,23 @@ function load(kind: TrainingScenarioKind, incident: string) {
     timetableName: session.timetableName,
     trainingMode: 'PRACTICE',
     type: 'LOAD_SCENARIO',
-  }, trainer)
+  }, trainer))
 }
 
 const train = (session: OccSessionState, trainId: string) => session.trains.find((item) => item.id === trainId)!
 const wrongRows = (session: OccSessionState) => session.evidenceLog.filter(isWrongAction)
 
+// The AM lesson with its first train, 313, at RT1.
 function launch() {
-  return apply(load('TRAIN_LAUNCH', 'Train launch'), { trainId: '306', type: 'ASSIGN_LAUNCH_TRAIN' }, trainer)
+  return tickTo(load('TRAIN_LAUNCH', 'AM peak'), hms(7, 1))
 }
 
+// The AM lesson with its first train, 336, at PGC NB.
 function withdrawal() {
-  let session = load('TRAIN_WITHDRAWAL', 'Train withdrawal')
-
-  session = apply(session, { patch: { trains: [{ id: '312', lineMapVisible: true, timetablePlayback: true }] }, type: 'SIM_UPDATE' })
-  session = apply(session, { trainId: '312', type: 'SELECT_TRAIN', view: 'timetable' })
-  assert.equal(session.activeScenario.targetTrainId, '312')
-  return session
+  return tickTo(load('TRAIN_WITHDRAWAL', 'AM peak'), hms(9, 0, 1))
 }
 
-const launchSchedule = (session: OccSessionState) => (
-  getEligibleLaunchScenarioTargetOptions(session).find((option) => option.trainId === '306')!.scheduleNumber
-)
+const launchSchedule = (session: OccSessionState) => getLaunchLessonTrain(session, '313')!.scheduleNumber
 
 type Case = {
   check: (before: OccSessionState, after: OccSessionState) => boolean
@@ -93,6 +94,14 @@ const arrivalChanged = (trainId: string) => (before: OccSessionState, after: Occ
     > before.evidenceLog.filter((row) => row.action === 'Arrival time destination set').length
   && after.selectedTrainId === trainId
 )
+// The train window offers only Mainline service and Mainline off service, so a
+// wrong readiness choice is the other one. 336 already runs in Mainline service:
+// the change shows as a confirmed request, not as a new mode.
+const readinessConfirmed = (trainId: string) => (before: OccSessionState, after: OccSessionState) => (
+  after.evidenceLog.filter((row) => row.action === 'Train readiness request confirmed').length
+    > before.evidenceLog.filter((row) => row.action === 'Train readiness request confirmed').length
+  && after.selectedTrainId === trainId
+)
 const routeSet = (signalLabel: string, routeLabel: string): SessionCommand => ({ routeLabel, set: true, signalLabel, type: 'SIGNAL_ROUTE' })
 const routeChanged = (signalLabel: string, routeLabel: string) => (_before: OccSessionState, after: OccSessionState) => (
   getSignalRouteSetLabels(signalLabel, after.lineMap).includes(routeLabel)
@@ -100,44 +109,44 @@ const routeChanged = (signalLabel: string, routeLabel: string) => (_before: OccS
 
 const cases: Case[] = [
   {
-    check: (_before, after) => train(after, '306').readinessMode === 'HV_ISOLATED',
+    check: (_before, after) => train(after, '313').readinessMode === 'MAINLINE_OFF_SERVICE',
     name: 'Launch 4',
     reason: READINESS,
-    right: [{ command: 'MAINLINE SERVICE', trainId: '306', type: 'TRAIN_READINESS' }],
+    right: [{ command: 'MAINLINE SERVICE', trainId: '313', type: 'TRAIN_READINESS' }],
     setup: launch,
-    wrong: { command: 'HV ISOLATED', trainId: '306', type: 'TRAIN_READINESS' },
+    wrong: { command: 'MAINLINE OFF SERVICE', trainId: '313', type: 'TRAIN_READINESS' },
   },
   {
-    check: (_before, after) => train(after, '306').trainNumber === '303',
+    check: (_before, after) => train(after, '313').trainNumber === '303',
     name: 'Launch 5 (train number)',
     reason: PTI,
     right: [],
     setup: launch,
-    wrong: { scheduleNumber: '1199', trainId: '306', trainNumber: '303', type: 'PTI_INITIALISATION' },
+    wrong: { scheduleNumber: '1199', trainId: '313', trainNumber: '303', type: 'PTI_INITIALISATION' },
   },
   {
-    check: (_before, after) => train(after, '306').scheduleNumber === '1000',
+    check: (_before, after) => train(after, '313').scheduleNumber === '1000',
     name: 'Launch 5 (schedule number)',
     reason: PTI,
     right: [],
     setup: launch,
-    wrong: { scheduleNumber: '1000', trainId: '306', trainNumber: '306', type: 'PTI_INITIALISATION' },
+    wrong: { scheduleNumber: '1000', trainId: '313', trainNumber: '313', type: 'PTI_INITIALISATION' },
   },
   {
-    check: arrivalChanged('306'),
+    check: arrivalChanged('313'),
     name: 'Launch 10',
     reason: ARRIVAL,
-    right: [arrival('306', 'SKG', 'SKGN')],
+    right: [arrival('313', 'SKG', 'SKGN')],
     setup: launch,
-    wrong: arrival('306', 'SKG', 'SKGS'),
+    wrong: arrival('313', 'SKG', 'SKGS'),
   },
   {
-    check: (_before, after) => train(after, '312').readinessMode === 'DEPOT_MOVEMENT',
+    check: readinessConfirmed('336'),
     name: 'Withdrawal 2',
     reason: READINESS,
-    right: [{ command: 'MAINLINE OFF SERVICE', trainId: '312', type: 'TRAIN_READINESS' }],
+    right: [{ command: 'MAINLINE OFF SERVICE', trainId: '336', type: 'TRAIN_READINESS' }],
     setup: withdrawal,
-    wrong: { command: 'DEPOT MOVEMENT', trainId: '312', type: 'TRAIN_READINESS' },
+    wrong: { command: 'MAINLINE SERVICE', trainId: '336', type: 'TRAIN_READINESS' },
   },
   {
     check: routeChanged('S1104', 'Route R1104_706'),
@@ -156,13 +165,13 @@ const cases: Case[] = [
     wrong: routeSet('S608', 'Route R608_602'),
   },
   {
-    check: arrivalChanged('312'),
+    check: arrivalChanged('336'),
     name: 'Withdrawal 13',
     reason: ARRIVAL,
     // Withdrawal is one run from PGC NB to the depot: NED / RT2D only.
-    right: [arrival('312', 'NED', 'RT2D')],
+    right: [arrival('336', 'NED', 'RT2D')],
     setup: withdrawal,
-    wrong: arrival('312', 'PGC', 'PGCN'),
+    wrong: arrival('336', 'PGC', 'PGCN'),
   },
 ]
 
@@ -191,14 +200,14 @@ for (const item of cases) {
 // The right value passes with no alert and no wrong action.
 {
   const session = launch()
-  const right = { scheduleNumber: launchSchedule(session), trainId: '306', trainNumber: '306', type: 'PTI_INITIALISATION' } as const
+  const right = { scheduleNumber: launchSchedule(session), trainId: '313', trainNumber: '313', type: 'PTI_INITIALISATION' } as const
 
   assert.equal(getWrongChoiceAlert(session, right), null)
   const after = apply(session, right)
-  assert.equal(train(after, '306').scheduleNumber, launchSchedule(session))
+  assert.equal(train(after, '313').scheduleNumber, launchSchedule(session))
   assert.equal(wrongRows(after).length, 0)
   // Leading zeros as the dialog sends them.
-  assert.equal(run(session, { ...right, scheduleNumber: launchSchedule(session).padStart(4, '0'), trainNumber: '306' }).accepted, true)
+  assert.equal(run(session, { ...right, scheduleNumber: launchSchedule(session).padStart(4, '0'), trainNumber: '313' }).accepted, true)
 }
 
 for (const item of cases) {
@@ -230,7 +239,7 @@ try {
   }
 
   // A right value in allow mode is still not a wrong action.
-  assert.equal(wrongRows(apply(launch(), { command: 'MAINLINE SERVICE', trainId: '306', type: 'TRAIN_READINESS' })).length, 0)
+  assert.equal(wrongRows(apply(launch(), { command: 'MAINLINE SERVICE', trainId: '313', type: 'TRAIN_READINESS' })).length, 0)
 } finally {
   setWrongChoiceModeForTests(null)
 }
@@ -251,7 +260,7 @@ try {
   assert.equal(run(launchRun, { command: 'HV ISOLATED', trainId: '317', type: 'TRAIN_READINESS' }).accepted, true, 'another train')
   assert.equal(run(launchRun, { scheduleNumber: '1', trainId: '317', trainNumber: '1', type: 'PTI_INITIALISATION' }).accepted, true, 'another train PTI')
   assert.equal(getWrongChoiceAlert(launchRun, routeSet('S1104', 'Route R1104_706')), null, 'Launch: S1104 is not checked')
-  assert.equal(getWrongChoiceAlert(launchRun, { direction: 'left', fromDeparture: true, platformSiding: 'PGCN', station: 'PGC', trainId: '306', type: 'ARRIVAL_DESTINATION' }), null, 'a departure destination')
+  assert.equal(getWrongChoiceAlert(launchRun, { direction: 'left', fromDeparture: true, platformSiding: 'PGCN', station: 'PGC', trainId: '313', type: 'ARRIVAL_DESTINATION' }), null, 'a departure destination')
 
   const withdrawalRun = withdrawal()
   assert.equal(getWrongChoiceAlert(withdrawalRun, routeSet('S613', 'Route R613_617')), null, 'another signal')
@@ -267,3 +276,5 @@ try {
 assert.deepEqual(parseWrongChoiceReason(formatWrongChoiceReason({ line1: 'Route Set', line2: 'Wrong selection' })), { line1: 'Route Set', line2: 'Wrong selection' })
 assert.equal(parseWrongChoiceReason('Unknown train 999.'), null)
 assert.equal(parseWrongChoiceReason(null), null)
+
+setWrongCommandChecksForTests(true)

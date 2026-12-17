@@ -29,7 +29,7 @@ export async function resetPassword(args: readonly string[]) {
       throw new Error(`No account called ${id}. Existing accounts: ${db.listUsers().map((user) => user.id).join(', ') || 'none'}.`)
     }
 
-    db.updateUser(id, { disabled: false, passwordHash: await hashPassword(password) })
+    db.updateUser(id, { disabled: false, mustChangePassword: false, passwordHash: await hashPassword(password) })
     db.deleteUserTokens(id)
     db.logAction({ actor: 'host PC', detail: `${id}: password reset from the command line`, kind: 'account.updated' })
 

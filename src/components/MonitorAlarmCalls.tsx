@@ -2,6 +2,8 @@ import { useState } from 'react'
 import alarmAckIcon from '../assets/alarm-icons/alarm_ack.png'
 import alarmDisplayIcon from '../assets/alarm-icons/alarm_display.png'
 import type { CommsChannel, CommsLogEntry } from '../comms/commsCatalog'
+import { getMonitorWindow, getWindowExercise, openMonitorWindow, POPUP_BLOCKED_TEXT } from '../occMonitors'
+import { REFERENCE_ALARM_TEXT } from '../sessionState'
 import type { AlarmBannerRow } from '../sessionState'
 import { stationRibbonItems } from '../screens/line-map/model'
 import type { AppRoute } from '../types'
@@ -13,7 +15,9 @@ type AlarmCallsHeaderDomProps = {
   callLog?: readonly CommsLogEntry[]
   onOpenComms?: (channel: CommsChannel) => void
   initialTab?: 'alarms' | 'calls'
-  onNavigate: (route: AppRoute) => void
+  // Kept for callers; the alarm summary never navigates its own window (OCC-08):
+  // the Line Map may be the window that runs the trains.
+  onNavigate?: (route: AppRoute) => void
 }
 
 export function AlarmCallsHeaderDom({
@@ -22,12 +26,23 @@ export function AlarmCallsHeaderDom({
   alarmTotal = 0,
   callLog = [],
   initialTab = 'calls',
-  onNavigate,
   onOpenComms,
 }: AlarmCallsHeaderDomProps) {
   const [activeSideTab, setActiveSideTab] = useState<'alarms' | 'calls'>(initialTab)
   const radioCount = callLog.filter((call) => call.channel === 'RADIO').length
   const telephoneCount = callLog.filter((call) => call.channel === 'TELEPHONE').length
+  const [blocked, setBlocked] = useState(false)
+  const alarmsUrl = getMonitorWindow('/screen/alarms', getWindowExercise()).url
+  // Brings the Alarms monitor forward, or opens it in its own window.
+  const openAlarms = () => {
+    // Already the Alarms monitor: nothing to open (no second Alarms window).
+    if (window.location.pathname === '/screen/alarms') {
+      window.focus()
+      return
+    }
+
+    setBlocked(!openMonitorWindow('/screen/alarms', getWindowExercise()))
+  }
 
   return (
     <section
@@ -121,12 +136,20 @@ export function AlarmCallsHeaderDom({
             <button
               aria-label="Open alarms"
               className="line-map-alarm-clear"
-              onClick={() => onNavigate('/screen/alarms')}
+              onClick={openAlarms}
               type="button"
             >
               <img alt="" src={alarmAckIcon} />
             </button>
-            <a aria-label="Display alarms page" className="line-map-alarm-display" href="/screen/alarms">
+            <a
+              aria-label="Display alarms page"
+              className="line-map-alarm-display"
+              href={alarmsUrl}
+              onClick={(event) => {
+                event.preventDefault()
+                openAlarms()
+              }}
+            >
               <img alt="" src={alarmDisplayIcon} />
               Display
             </a>
@@ -134,9 +157,10 @@ export function AlarmCallsHeaderDom({
           <div className="line-map-alarm-table">
             {alarmBannerRows.map((row) => (
               <button
-                className={`line-map-alarm-row line-map-alarm-row--${row.tone}`}
+                className={`line-map-alarm-row line-map-alarm-row--${row.tone}${row.reference ? ' is-reference' : ''}`}
                 key={`${row.time}-${row.asset}-${row.description}`}
-                onClick={() => onNavigate('/screen/alarms')}
+                onClick={openAlarms}
+                title={row.reference ? REFERENCE_ALARM_TEXT : undefined}
                 type="button"
               >
                 <span>{row.mms}</span>
@@ -152,6 +176,12 @@ export function AlarmCallsHeaderDom({
             <span className="line-map-alarm-scrollbar-track" />
             <span className="line-map-alarm-scrollbar-button line-map-alarm-scrollbar-button--down" />
           </div>
+          {blocked && (
+            <p className="line-map-alarm-blocked" role="alert">
+              {POPUP_BLOCKED_TEXT}
+              <button aria-label="Dismiss" onClick={() => setBlocked(false)} type="button">x</button>
+            </p>
+          )}
         </div>
       )}
     </section>

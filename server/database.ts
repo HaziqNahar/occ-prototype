@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { DATABASE_FILE, DATA_DIR, LEGACY_REPORTS_FILE, LEGACY_SESSION_FILE } from './config'
 import { getIsoNow } from './http'
 import { getSessionId } from '../src/sessionCode'
+import type { NotesRevision, SignedNotes } from '../src/reportNotes'
 import type { PublicUser, UserRole } from '../src/accounts'
 import type { SessionActor } from '../src/session-commands/types'
 import type { OccSessionState } from '../src/types'
@@ -17,6 +18,7 @@ export type ActionLogKind =
   | 'command'
   | 'report.archived'
   | 'report.notes'
+  | 'report.signed'
   | 'screen.joined'
   | 'session.cleared'
   | 'session.created'
@@ -56,6 +58,9 @@ type UserRow = {
   created_at: string
   disabled: number
   id: string
+  // Set when an admin set the password while the first sign-in rule was on
+  // (config.ts FIRST_SIGN_IN_PASSWORD_CHANGE); 0 for accounts made before it.
+  must_change_password: number | null
   name: string
   password_hash: string
   role: UserRole
@@ -67,15 +72,49 @@ function toPublicUser(row: UserRow): PublicUser {
     createdAt: row.created_at,
     disabled: row.disabled === 1,
     id: row.id,
+    mustChangePassword: row.must_change_password === 1,
     name: row.name,
     role: row.role,
   }
 }
 
+// A sign-off as written before versions were kept (StoredReport.signedOff).
+export type ReportSignOff = {
+  at: string
+  by: string
+  byId?: string
+}
+
+// One run's record, keyed by its run id (history.ts getRunId: the session and
+// the instant the run started), so notes can never land on another run.
 export type StoredReport = {
+  // Notes written while the run was still going: kept with the run, not in
+  // History or its CSV until the run ends (OCC-02).
+  draft?: boolean
   id: string
   notes: unknown
+  // Who last changed the words, and when.
+  notesSavedAt?: string
+  notesSavedBy?: string
+  // The record's version: every write (words or a sign-off) moves it on. A
+  // write names the version it was made over; an older one is refused, so a
+  // stale window cannot overwrite newer notes (src/reportNotes.ts).
+  notesVersion?: number
+  // The last sign-off: the exact version and words a trainer signed, kept
+  // when the words change later.
+  signed?: SignedNotes
+  // Before versions were kept: replaced by signed when the database opens
+  // (migrateReportSignatures).
+  signedOff?: ReportSignOff
   summary: Record<string, unknown>
+}
+
+type RevisionRow = {
+  at: string
+  by: string | null
+  kind: NotesRevision['kind']
+  notes: string
+  version: number
 }
 
 const SCHEMA = `
@@ -125,6 +164,23 @@ const SCHEMA = `
     expires_at text not null
   );
   create index if not exists auth_tokens_user on auth_tokens (user_id);
+  create table if not exists command_outcomes (
+    key text primary key,
+    at integer not null,
+    outcome text not null
+  );
+  create index if not exists command_outcomes_at on command_outcomes (at);
+  create table if not exists report_revisions (
+    id integer primary key autoincrement,
+    report_id text not null,
+    version integer not null,
+    at text not null,
+    kind text not null,
+    notes text not null,
+    by text,
+    by_id text
+  );
+  create index if not exists report_revisions_report on report_revisions (report_id, id);
 `
 
 // Columns added after the database was first released.
@@ -132,6 +188,8 @@ const ADDED_COLUMNS: Array<{ column: string; definition: string; table: string }
   { column: 'actor_role', definition: 'text', table: 'action_log' },
   { column: 'actor_id', definition: 'text', table: 'action_log' },
   { column: 'updated_at', definition: 'text', table: 'reports' },
+  // Existing accounts get 0: the first sign-in rule never applies to them.
+  { column: 'must_change_password', definition: 'integer not null default 0', table: 'users' },
 ]
 
 // Loading node:sqlite prints an "experimental" warning; silence only that one.
@@ -167,6 +225,7 @@ export class OccDatabase {
     this.db.exec('pragma journal_mode = wal; pragma synchronous = normal;')
     this.db.exec(SCHEMA)
     this.addMissingColumns()
+    this.migrateReportSignatures()
   }
 
   loadCurrentSession(): OccSessionState | null {
@@ -241,23 +300,63 @@ export class OccDatabase {
     return this.db.prepare('select * from action_log where session_id = ? order by id').all(sessionId) as ActionLogRow[]
   }
 
-  // Browsers never send a summary: the server computes it from its own session.
-  // Notes are kept when the summary is refreshed.
-  saveReport(report: { id: string; notes?: string; summary: Record<string, unknown> }, sessionId: string) {
+  // The run's summary, built by the server from its own session; a browser
+  // never sends one. The notes, their version and the sign-off stay as they
+  // are. draft: the run is still going.
+  saveReportSummary(report: { draft?: boolean; id: string; summary: Record<string, unknown> }, sessionId: string) {
     const existing = this.getReport(report.id)
+    const kept: StoredReport = { ...(existing ?? { id: report.id, notes: '', notesVersion: 0, summary: {} }) }
+
+    delete kept.draft
     const stored: StoredReport = {
+      ...kept,
+      ...(report.draft ? { draft: true } : {}),
       id: report.id,
-      notes: report.notes ?? existing?.notes ?? '',
+      notes: typeof kept.notes === 'string' ? kept.notes : '',
+      notesVersion: kept.notesVersion ?? 0,
       summary: report.summary,
     }
+
+    this.putReport(stored, sessionId)
+
+    return stored
+  }
+
+  // Writes one version of a run's notes: the record and its revision line
+  // together. The caller has checked the version (sessionStore.writeRunNotes).
+  writeReportNotes(stored: StoredReport, sessionId: string, revision: Omit<NotesRevision, 'version'> & { byId?: string }) {
+    this.db.exec('begin immediate')
+
+    try {
+      this.putReport(stored, sessionId)
+      this.addRevision(stored.id, { ...revision, version: stored.notesVersion ?? 0 })
+      this.db.exec('commit')
+    } catch (error) {
+      this.db.exec('rollback')
+      throw error
+    }
+
+    return stored
+  }
+
+  // Every version of a run's notes, oldest first.
+  listRevisions(reportId: string): NotesRevision[] {
+    return (this.db.prepare('select at, by, kind, notes, version from report_revisions where report_id = ? order by id').all(reportId) as RevisionRow[])
+      .map((row) => ({ at: row.at, by: row.by, kind: row.kind, notes: row.notes, version: row.version }))
+  }
+
+  private addRevision(reportId: string, revision: NotesRevision & { byId?: string }) {
+    this.db.prepare('insert into report_revisions (report_id, version, at, kind, notes, by, by_id) values (?, ?, ?, ?, ?, ?, ?)')
+      .run(reportId, revision.version, revision.at, revision.kind, revision.notes, revision.by, revision.byId ?? null)
+  }
+
+  private putReport(stored: StoredReport, sessionId: string | null) {
     const now = getIsoNow()
 
     this.db.prepare(`
       insert into reports (id, session_id, created_at, updated_at, report) values (?, ?, ?, ?, ?)
       on conflict (id) do update set updated_at = excluded.updated_at, report = excluded.report
-    `).run(report.id, sessionId, now, now, JSON.stringify(stored))
-
-    return stored
+    `).run(stored.id, sessionId, now, now, JSON.stringify(stored))
   }
 
   getReport(id: string) {
@@ -266,9 +365,12 @@ export class OccDatabase {
     return row ? JSON.parse(row.report) as StoredReport : null
   }
 
-  listReports() {
+  // Every run's record. A run still going (notes saved as a draft) is left
+  // out unless asked for: it is not in History until it ends.
+  listReports({ drafts = false }: { drafts?: boolean } = {}) {
     return (this.db.prepare('select report from reports order by created_at').all() as Array<{ report: string }>)
       .map((row) => JSON.parse(row.report) as StoredReport)
+      .filter((report) => drafts || !report.draft)
   }
 
   // Imports session.json and reports.ndjson written by the old JavaScript backend,
@@ -300,6 +402,7 @@ export class OccDatabase {
         }
       })
       renameSync(LEGACY_REPORTS_FILE, `${LEGACY_REPORTS_FILE}.migrated`)
+      this.migrateReportSignatures({ again: true })
     }
   }
 
@@ -317,16 +420,16 @@ export class OccDatabase {
     return row ? { passwordHash: row.password_hash, user: toPublicUser(row) } : null
   }
 
-  insertUser(user: Omit<PublicUser, 'createdAt' | 'disabled'>, passwordHash: string) {
+  insertUser(user: Omit<PublicUser, 'createdAt' | 'disabled' | 'mustChangePassword'>, passwordHash: string, mustChangePassword = false) {
     const now = getIsoNow()
 
     this.db.prepare(`
-      insert into users (id, name, role, admin, disabled, password_hash, created_at, updated_at)
-      values (?, ?, ?, ?, 0, ?, ?, ?)
-    `).run(user.id, user.name, user.role, Number(user.admin), passwordHash, now, now)
+      insert into users (id, name, role, admin, disabled, password_hash, must_change_password, created_at, updated_at)
+      values (?, ?, ?, ?, 0, ?, ?, ?, ?)
+    `).run(user.id, user.name, user.role, Number(user.admin), passwordHash, Number(mustChangePassword), now, now)
   }
 
-  updateUser(id: string, changes: { admin?: boolean; disabled?: boolean; name?: string; passwordHash?: string }) {
+  updateUser(id: string, changes: { admin?: boolean; disabled?: boolean; mustChangePassword?: boolean; name?: string; passwordHash?: string }) {
     const current = this.db.prepare('select * from users where id = ?').get(id) as UserRow | undefined
 
     if (!current) {
@@ -334,12 +437,13 @@ export class OccDatabase {
     }
 
     this.db.prepare(`
-      update users set name = ?, admin = ?, disabled = ?, password_hash = ?, updated_at = ? where id = ?
+      update users set name = ?, admin = ?, disabled = ?, password_hash = ?, must_change_password = ?, updated_at = ? where id = ?
     `).run(
       changes.name ?? current.name,
       changes.admin === undefined ? current.admin : Number(changes.admin),
       changes.disabled === undefined ? current.disabled : Number(changes.disabled),
       changes.passwordHash ?? current.password_hash,
+      changes.mustChangePassword === undefined ? current.must_change_password ?? 0 : Number(changes.mustChangePassword),
       getIsoNow(),
       id,
     )
@@ -368,8 +472,30 @@ export class OccDatabase {
     this.db.prepare('delete from auth_tokens where user_id = ?').run(userId)
   }
 
+  // Signs an account out everywhere but the one sign-in given (its token hash).
+  deleteOtherUserTokens(userId: string, keepTokenHash: string) {
+    this.db.prepare('delete from auth_tokens where user_id = ? and token_hash <> ?').run(userId, keepTokenHash)
+  }
+
   deleteExpiredTokens() {
     this.db.prepare('delete from auth_tokens where expires_at <= ?').run(getIsoNow())
+  }
+
+  // The server's answer to each command id (commandLedger.ts), so a repeated
+  // delivery or a settle after a restart gets the same answer.
+  getCommandOutcome(key: string) {
+    const row = this.db.prepare('select outcome from command_outcomes where key = ?').get(key) as { outcome: string } | undefined
+
+    return row ? JSON.parse(row.outcome) as unknown : null
+  }
+
+  saveCommandOutcome(key: string, outcome: unknown, at: number) {
+    this.db.prepare('insert into command_outcomes (key, at, outcome) values (?, ?, ?) on conflict (key) do nothing')
+      .run(key, Math.round(at), JSON.stringify(outcome))
+  }
+
+  deleteCommandOutcomesBefore(at: number) {
+    this.db.prepare('delete from command_outcomes where at < ?').run(Math.round(at))
   }
 
   // A consistent copy of the whole database, safe while the server is running.
@@ -389,6 +515,80 @@ export class OccDatabase {
         this.db.exec(`alter table ${table} add column ${column} ${definition}`)
       }
     })
+  }
+
+  // Records written before notes kept versions (wave 9, R3) are brought over
+  // once, nothing dropped. The old sign-off becomes the signed version when
+  // no notes write was logged after it. Otherwise its signer and time are
+  // kept, marked as signing words that were not kept, and the notes read as
+  // changed after sign-off. Each record's words as found become its first
+  // revision line ("imported").
+  private migrateReportSignatures({ again = false } = {}) {
+    if (!again && this.getSetting('report_notes_schema') === '2') {
+      return
+    }
+
+    // The old Report save logged its notes line just after it signed; a
+    // later edit (History) came well after.
+    const SIGN_SLACK_MS = 2000
+    const rows = this.db.prepare('select id, updated_at, created_at, report from reports').all() as Array<{
+      created_at: string
+      id: string
+      report: string
+      updated_at: string | null
+    }>
+    const lastNotesWrite = this.db.prepare("select max(at) as at from action_log where kind = 'report.notes' and detail = ?")
+    const revisionCount = this.db.prepare('select count(*) as count from report_revisions where report_id = ?')
+
+    this.db.exec('begin immediate')
+
+    try {
+      rows.forEach((row) => {
+        let stored: StoredReport
+
+        try {
+          stored = JSON.parse(row.report) as StoredReport
+        } catch {
+          // A damaged record stays as it is; it never read back anyway.
+          return
+        }
+
+        const notes = typeof stored.notes === 'string' ? stored.notes : ''
+        const version = stored.notesVersion ?? 0
+
+        if (stored.signedOff && !stored.signed) {
+          const old = stored.signedOff
+          const lastWrite = (lastNotesWrite.get(row.id) as { at: string | null } | undefined)?.at
+          const covered = !lastWrite || Date.parse(lastWrite) <= Date.parse(old.at) + SIGN_SLACK_MS
+          stored = {
+            ...stored,
+            signed: { at: old.at, by: old.by, ...(old.byId ? { byId: old.byId } : {}), notes: covered ? notes : null, version: covered ? version : null },
+          }
+          delete stored.signedOff
+          this.db.prepare('update reports set report = ? where id = ?').run(JSON.stringify(stored), row.id)
+        }
+
+        if ((revisionCount.get(row.id) as { count: number }).count === 0 && (notes || stored.signed)) {
+          this.addRevision(row.id, { at: row.updated_at ?? row.created_at, by: stored.notesSavedBy ?? null, kind: 'imported', notes, version })
+        }
+      })
+      this.setSetting('report_notes_schema', '2')
+      this.db.exec('commit')
+    } catch (error) {
+      this.db.exec('rollback')
+      throw error
+    }
+  }
+
+  // The server's last "alive at" (server time, ms), written once a second.
+  getAliveAt() {
+    const value = Number(this.getSetting('alive_at'))
+
+    return Number.isFinite(value) && value > 0 ? value : undefined
+  }
+
+  setAliveAt(ms: number) {
+    this.setSetting('alive_at', String(Math.round(ms)))
   }
 
   private getSetting(key: string) {

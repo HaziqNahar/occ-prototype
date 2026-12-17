@@ -10,7 +10,8 @@ import {
 import { categoriseScenarioEvidence } from '../../src/iosEvidenceTrail'
 import { createInitialSession } from '../../src/sessionState'
 import { isTrainingScenarioTaskComplete } from '../../src/training-scenarios/assessment'
-import { createTrainingScenarioStartSession } from '../../src/trainingScenarios'
+import { createTrainingScenarioStartSession, getTrainingScenarioDefinition } from '../../src/trainingScenarios'
+import { finish } from './support/lesson'
 
 // Every message belongs to a known recipient and ids are unique.
 assert.equal(new Set(commsMessages.map((message) => message.id)).size, commsMessages.length)
@@ -42,22 +43,23 @@ assert.equal(createCommsEvidence({ messageId: 'unknown' }), undefined)
 }
 
 {
-  let session = createTrainingScenarioStartSession(createInitialSession(), 'DOOR_FAULT')
-  const task = {
-    commsMessageIds: ['cc-alert-incident', 'wc-alert-fault'],
-    id: 'alert-cc-wc',
-    label: 'Alert CC and WC',
-    monitor: 'Calls',
-    weight: 10,
-  }
+  let session = createTrainingScenarioStartSession(createInitialSession(), 'PSD_FAULT', 'Single PSD failed to close')
+  // The PSD fault's own call step: the ledger keeps the scenario's steps.
+  const task = getTrainingScenarioDefinition(session.activeScenario.id).tasks.find((item) => (
+    item.commsMessageIds?.length === 2
+    && item.commsMessageIds.includes('cc-alert-incident')
+    && item.commsMessageIds.includes('wc-alert-fault')
+  ))!
+
+  assert.ok(task, 'the PSD fault has a WC and CC call step')
 
   assert.equal(isTrainingScenarioTaskComplete(session, task), false)
 
-  session = applyCommsRequest(session, { messageId: 'cc-alert-incident' })
+  session = finish(session, applyCommsRequest(session, { messageId: 'cc-alert-incident' }))
   assert.equal(hasCommsEvidence(session.evidenceLog, 'cc-alert-incident'), true)
   assert.equal(isTrainingScenarioTaskComplete(session, task), false)
 
-  session = applyCommsRequest(session, { messageId: 'wc-alert-fault', note: 'Door 2 car 3' })
+  session = finish(session, applyCommsRequest(session, { messageId: 'wc-alert-fault', note: 'Door 2 car 3' }))
   assert.equal(isTrainingScenarioTaskComplete(session, task), true)
 
   const log = getCommsLog(session.evidenceLog)

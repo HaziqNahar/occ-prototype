@@ -4,10 +4,11 @@ import type { RunSummary } from '../../src/history'
 
 // Reports from every era read back as runs.
 {
-  const legacy = toRunSummary({ id: 'legacy-report', notes: '', summary: { score: 80 } })
+  const legacy = toRunSummary({ id: 'legacy-report', notes: '', summary: { result: 'NEEDS REVIEW' } })
 
   assert.equal(legacy.scenarioTitle, 'Unknown scenario')
-  assert.equal(legacy.score, 80)
+  assert.equal(legacy.result, 'STOPPED', 'an old Needs review reads as Stopped')
+  assert.equal('score' in legacy, false, 'no score on a run')
   assert.equal(legacy.completed, false)
   assert.deepEqual(legacy.trainees, [])
 
@@ -19,7 +20,6 @@ import type { RunSummary } from '../../src/history'
       lifecycle: 'COMPLETE',
       result: 'PASS',
       scenarioTitle: 'PSD Obstructed',
-      score: 95,
       startedAt: '2026-10-13T01:00:00.000Z',
       trainees: [{ id: 'alex.tan', name: 'Alex Tan' }, { bad: true }],
     },
@@ -37,29 +37,27 @@ import type { RunSummary } from '../../src/history'
     completed: true,
     id: Math.random().toString(16),
     notes: '',
-    rejectedActions: 0,
     result: 'PASS',
     scenarioTitle: 'PSD Obstructed',
-    score: 100,
     trainees: [{ id: 'alex.tan', name: 'Alex Tan' }],
     ...overrides,
   })
   const progress = summarizeProgress({ id: 'alex.tan', name: 'Alex Tan' }, [
-    run({ result: 'NEEDS REVIEW', score: 60, startedAt: '2026-10-10T01:00:00.000Z' }),
-    run({ score: 90, startedAt: '2026-10-12T01:00:00.000Z' }),
-    run({ scenarioTitle: 'Train Launch', score: 80, startedAt: '2026-10-11T01:00:00.000Z' }),
-    run({ completed: false, result: 'IN PROGRESS', score: 20, startedAt: '2026-10-13T01:00:00.000Z' }),
+    run({ result: 'FAIL', startedAt: '2026-10-10T01:00:00.000Z' }),
+    run({ startedAt: '2026-10-12T01:00:00.000Z' }),
+    run({ scenarioTitle: 'Train Launch', startedAt: '2026-10-11T01:00:00.000Z' }),
+    run({ completed: false, result: 'STOPPED', startedAt: '2026-10-13T01:00:00.000Z' }),
     run({ startedAt: '2026-10-13T02:00:00.000Z', trainees: [{ id: 'bea.ong', name: 'Bea Ong' }] }),
   ])
 
-  assert.deepEqual(progress.totals, { averageScore: 77, completed: 3, passed: 2, runs: 4 })
-  assert.equal(progress.runs[0].result, 'IN PROGRESS', 'newest first, including runs not completed')
+  assert.deepEqual(progress.totals, { completed: 3, failed: 1, passed: 2, runs: 4 })
+  assert.equal(progress.runs[0].result, 'STOPPED', 'newest first, including runs not completed')
 
   const psd = progress.byScenario.find((scenario) => scenario.scenarioTitle === 'PSD Obstructed')
 
   assert.deepEqual(
-    [psd?.runs, psd?.passes, psd?.bestScore, psd?.averageScore, psd?.lastResult],
-    [2, 1, 90, 75, 'PASS'],
+    [psd?.runs, psd?.passes, psd?.fails, psd?.lastResult],
+    [2, 1, 1, 'PASS'],
   )
   assert.deepEqual(progress.byScenario.map((scenario) => scenario.scenarioTitle), ['PSD Obstructed', 'Train Launch'])
 }
@@ -73,3 +71,7 @@ assert.equal(describeActionSubject({ command: 'DISPATCH', trainId: '345', type: 
 assert.equal(describeActionSubject({ request: { messageId: 'no-such-call' }, type: 'LOG_CALL' }), 'no-such-call')
 assert.equal(describeActionSubject({ state: 'COMPLETE', type: 'SET_SCENARIO_STATE' }), 'complete')
 assert.equal(describeActionSubject({ type: 'RESET_SCENARIO' }), undefined)
+
+// A failed timed lesson keeps the Report's Fail line for History's To discuss.
+assert.equal(toRunSummary({ id: 'x', notes: '', summary: { failReason: "313 not launched before 316's time." } }).failReason, "313 not launched before 316's time.")
+assert.equal(toRunSummary({ id: 'x', notes: '', summary: {} }).failReason, undefined)

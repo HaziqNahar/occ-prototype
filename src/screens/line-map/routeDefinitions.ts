@@ -5,6 +5,9 @@ export type SignalRouteDefinition = {
   commandSegmentIds: readonly string[]
   commandStateSegmentIds: readonly string[]
   fleetControlDisabled?: boolean
+  // The first section past the signal, where it is not the second real rail
+  // (most routes list the section in rear of the signal first).
+  firstSectionPastSignalId?: string
   keepRealSegmentsUnsetOnUnset?: boolean
   pendingImplementation?: boolean
   realSegmentIds: readonly string[]
@@ -551,6 +554,9 @@ export const SIGNAL_ROUTE_DEFINITIONS = [
   {
     commandSegmentIds: S704_ROUTE_COMMAND_SEGMENT_IDS,
     commandStateSegmentIds: [S704_ROUTE_STATE_SEGMENT_ID],
+    // S704 stands at the 712/714 joint facing west (schematic; 144457 06:08
+    // and 06:10), and R704_700 lists no section in rear: 712 is first past it.
+    firstSectionPastSignalId: 'rail-712',
     keepRealSegmentsUnsetOnUnset: true,
     realSegmentIds: S704_REAL_ROUTE_SEGMENT_IDS,
     routeLabel: 'Route R704_700',

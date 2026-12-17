@@ -12,7 +12,6 @@ import type { TimetablePlaybackPlan } from '../../src/screens/line-map/timetable
 import {
   applyManualTrainRouteStepState,
   applyTimetablePlaybackStepState,
-  clearManualTrainRouteSegmentOverrides,
   completeTimetablePlaybackStepState,
   createManualTrainRoutePlan,
 } from '../../src/screens/line-map/trainMovementState'
@@ -301,7 +300,7 @@ function routesSet(...routeLabels: string[]): LineMapRuntimeState {
     }, '314', plan.authority, firstDepotLegStepIndex)
 
     assert.equal(first.lineMap.routeSegments['rail-618'].status, 'DISPATCHED')
-    assert.equal(first.lineMap.routeSegments['rail-616'].status, 'DISPATCHED')
+    assert.equal(first.lineMap.routeSegments['rail-616'].status, 'SET', 'the block ahead is not red (144457 06:20)')
     assert.equal(first.lineMap.routeSegments['rail-614'].status, 'SET')
     assert.equal(first.trains[0].occupancySegmentId, 'rail-618')
     assert.equal(first.trains[0].isMoving, true)
@@ -309,9 +308,9 @@ function routesSet(...routeLabels: string[]): LineMapRuntimeState {
     const middle = applyManualTrainRouteStepState(first, '314', plan.authority, middleDepotLegStepIndex)
 
     assert.equal(middle.lineMap.routeSegments['rail-618'].status, 'UNSET')
-    assert.equal(middle.lineMap.routeSegments['rail-616'].status, 'UNSET')
+    assert.equal(middle.lineMap.routeSegments['rail-616'].status, 'DISPATCHED', 'the tail block')
     assert.equal(middle.lineMap.routeSegments['rail-614'].status, 'DISPATCHED')
-    assert.equal(middle.lineMap.routeSegments['rail-P606'].status, 'DISPATCHED')
+    assert.equal(middle.lineMap.routeSegments['rail-P606'].status, 'SET', 'the block ahead is not red')
 
     const finalStepIndex = plan.lastStepIndex
     const final = applyManualTrainRouteStepState(middle, '314', plan.authority, finalStepIndex)
@@ -323,32 +322,6 @@ function routesSet(...routeLabels: string[]): LineMapRuntimeState {
     assert.equal(final.trains[0].x, finalStep.point.x)
     assert.equal(final.trains[0].y, finalStep.point.y)
     assert.equal(final.trains[0].isMoving, false)
-  }
-}
-
-{
-  const firstStep = TRAIN_S608_TO_RT2_DEPOT_ROUTE_STEPS[0]
-  const plan = createManualTrainRoutePlan({
-    arrivalDestinations: { '314': arrivalSelection('NED', 'RT2D') },
-    lineMap: routesSet('Route R608_803'),
-    routeControlModes: manualRouteModes,
-    trainId: '314',
-    trains: [train('314', { x: firstStep.point.x, y: firstStep.point.y })],
-  })
-
-  assert.equal(plan.allowed, true)
-
-  if (plan.allowed) {
-    const current: LineMapRuntimeState['routeSegments'] = {
-      'rail-618': routeState('rail-618'),
-      'rail-616': routeState('rail-616'),
-      unrelated: routeState('unrelated'),
-    }
-    const cleared = clearManualTrainRouteSegmentOverrides(current, plan.authority)
-
-    assert.equal(cleared['rail-618'], undefined)
-    assert.equal(cleared['rail-616'], undefined)
-    assert.equal(cleared.unrelated.status, 'SET')
   }
 }
 
@@ -386,7 +359,7 @@ function routesSet(...routeLabels: string[]): LineMapRuntimeState {
 
   assert.equal(first.lineMap.routeSegments['rail-stale'], undefined)
   assert.equal(first.lineMap.routeSegments['rail-618'].status, 'DISPATCHED')
-  assert.equal(first.lineMap.routeSegments['rail-616'].status, 'DISPATCHED')
+  assert.equal(first.lineMap.routeSegments['rail-616'].status, 'SET', 'the block ahead is not red (144457 06:20)')
   // Background timetable playback leaves the trainee's selection alone.
   assert.equal(first.selectedTrainId, '')
   assert.equal(first.trains[0].lineMapVisible, true)

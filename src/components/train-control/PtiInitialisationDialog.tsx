@@ -1,7 +1,10 @@
 import { useState } from 'react'
 import type { ChangeEvent } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
+import { UNAVAILABLE_REASON } from '../../commandResult'
+import type { CommandOutcome } from '../../commandResult'
 import type { TrainState } from '../../types'
+import { useCommandResult } from '../../useCommandResult'
 import ScadaNumberSpinner from './ScadaNumberSpinner'
 import usePopupDrag from './usePopupDrag'
 import Win98HtmlButton from './Win98HtmlButton'
@@ -19,12 +22,14 @@ function PtiInitialisationDialog({
   onClose,
   train,
 }: {
-  // Returns false when the numbers were refused as a wrong input (its alert shows).
-  onApply: (message: string, numbers: { scheduleNumber: string; trainNumber: string }) => boolean | void
+  // Sends the command; resolves with the server's answer. The dialog closes
+  // only when it is accepted, and otherwise shows the reason.
+  onApply: (label: string, numbers: { scheduleNumber: string; trainNumber: string }) => Promise<CommandOutcome>
   onClose: () => void
   train: TrainState
 }) {
   const popupDrag = usePopupDrag()
+  const command = useCommandResult()
   const [carNumberDigits, setCarNumberDigits] = useState(['0', '0', '0'])
   const [trainNumberDigits, setTrainNumberDigits] = useState(() => splitDigits(train.trainNumber ?? train.id.padStart(3, '0'), 3))
   const [scheduleNumberDigits, setScheduleNumberDigits] = useState(() => splitDigits(train.scheduleNumber ?? '0000', 4))
@@ -73,18 +78,18 @@ function PtiInitialisationDialog({
     </div>
   )
 
-  const applyPtiInitialisation = () => {
+  const applyPtiInitialisation = async () => {
     const trainNumber = trainNumberDigits.join('')
     const scheduleNumber = scheduleNumberDigits.join('')
     const destinationNumber = destinationNumberDigits.join('')
-    const nextStatus = `PTI initialisation ${trainNumber} - ${scheduleNumber} - ${destinationNumber}\nCommand successful`
+    const label = `PTI initialisation ${trainNumber} - ${scheduleNumber} - ${destinationNumber}`
 
-    // A refused wrong input: no "Command successful", and this dialog stays as it was.
-    if (onApply(nextStatus, { scheduleNumber, trainNumber }) === false) {
-      return
+    // A refused input: no "Command successful", and this dialog stays open with the reason.
+    const outcome = await command.run(label, () => onApply(label, { scheduleNumber, trainNumber }))
+
+    if (outcome.accepted) {
+      onClose()
     }
-
-    onClose()
   }
 
   return (
@@ -117,10 +122,17 @@ function PtiInitialisationDialog({
           </div>
         </fieldset>
 
+        {command.result.state !== 'idle' ? (
+          <fieldset className="arrival-time-dialog__fieldset arrival-time-dialog__fieldset--status">
+            <legend>Status</legend>
+            <output>{command.text}</output>
+          </fieldset>
+        ) : null}
+
         <div className="arrival-time-dialog__actions pti-dialog__actions">
-          <Win98HtmlButton>Help</Win98HtmlButton>
+          <Win98HtmlButton disabled title={UNAVAILABLE_REASON}>Help</Win98HtmlButton>
           <span />
-          <Win98HtmlButton onClick={applyPtiInitialisation}>Apply</Win98HtmlButton>
+          <Win98HtmlButton disabled={command.pending} onClick={() => void applyPtiInitialisation()}>Apply</Win98HtmlButton>
           <Win98HtmlButton onClick={onClose}>Close</Win98HtmlButton>
         </div>
       </div>

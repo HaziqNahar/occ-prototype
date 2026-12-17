@@ -1,4 +1,5 @@
 import MonitorWorkspace from '../components/MonitorWorkspace'
+import { useDocumentTitle } from '../components/useDocumentTitle'
 import AlarmsMonitorContent from './AlarmsMonitorContent'
 import type { MonitorScreenProps } from './monitorScreenTypes'
 
@@ -7,6 +8,8 @@ export default function AlarmsScreen({
   session,
   dispatch,
 }: MonitorScreenProps) {
+  useDocumentTitle('Monitor 01 Alarms')
+
   return (
     <MonitorWorkspace
       monitorLabel="MONITOR 01 - ALARMS"

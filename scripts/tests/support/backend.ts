@@ -1,10 +1,13 @@
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import type { ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import path from 'node:path'
 import type { SessionCommandResponse, SessionSnapshotMessage, SessionUpdateMessage } from '../../../src/session-commands/protocol'
 import type { SessionActor, SessionCommand } from '../../../src/session-commands/types'
+import { getLessonIdentity } from '../../../src/runWindows'
+import type { LessonIdentity } from '../../../src/runWindows'
 
 // Starts a real backend (server/server.mjs) on a free port for integration
 // tests, with an admin trainer and a trainee account signed in.
@@ -57,9 +60,32 @@ export async function startBackend(dataDir: string, env: Record<string, string> 
     headers: { ...authHeader(role), 'content-type': 'application/json' },
     method: 'POST',
   })
-  // The server acts as the signed-in account; actor only picks which one.
-  const command = async (actor: SessionActor, sessionCommand: SessionCommand, sessionId?: string) => {
-    const response = await post('/api/session/commands', { command: sessionCommand, commandId: `test-${Date.now()}`, sessionId, sourceId: 'test' }, actor.role)
+  // The lesson and run a screen of `role` shows now (runWindows.ts), as a
+  // window sends with each command.
+  const identityFor = async (role: SessionActor['role'], sessionId?: string): Promise<LessonIdentity> => {
+    const query = sessionId ? `?session=${encodeURIComponent(sessionId)}` : ''
+    const shown = await (await fetch(`${baseUrl}/api/session${query}`, { headers: authHeader(role) })).json() as Partial<SessionSnapshotMessage>
+
+    // No session to show (none created yet, or another trainee's).
+    return shown.session ? getLessonIdentity(shown.session) : { lessonKey: 'none', runId: 'none' }
+  }
+  // The server acts as the signed-in account; actor only picks which one. A
+  // command carries its own id and the lesson and run the screen shows now,
+  // unless the test names them (an earlier lesson, a repeated delivery).
+  const command = async (
+    actor: SessionActor,
+    sessionCommand: SessionCommand,
+    sessionId?: string,
+    options: { commandId?: string; identity?: LessonIdentity; sourceId?: string } = {},
+  ) => {
+    const identity = options.identity ?? await identityFor(actor.role, sessionId)
+    const response = await post('/api/session/commands', {
+      command: sessionCommand,
+      commandId: options.commandId ?? `test-${randomUUID()}`,
+      ...identity,
+      sessionId,
+      sourceId: options.sourceId ?? 'test',
+    }, actor.role)
 
     return { body: await response.json() as SessionCommandResponse, status: response.status }
   }
@@ -146,7 +172,7 @@ export async function startBackend(dataDir: string, env: Record<string, string> 
           await post('/api/sessions', {})
         }
 
-        return { backend, baseUrl, command, getJson, openEvents, post, snapshot, stderr: () => stderr, tokens }
+        return { backend, baseUrl, command, getJson, identityFor, openEvents, post, snapshot, stderr: () => stderr, tokens }
       }
     } catch {
       // Still starting.
@@ -156,6 +182,15 @@ export async function startBackend(dataDir: string, env: Record<string, string> 
   }
 
   throw new Error(`Backend did not start: ${stderr}`)
+}
+
+// The lesson and run a window signed in with `token` shows now (runWindows.ts),
+// and a new command id: what a window sends with each command.
+export async function commandTags(baseUrl: string, token: string, sessionId?: string) {
+  const query = sessionId ? `?session=${encodeURIComponent(sessionId)}` : ''
+  const shown = await (await fetch(`${baseUrl}/api/session${query}`, { headers: { authorization: `Bearer ${token}` } })).json() as Partial<SessionSnapshotMessage>
+
+  return { commandId: `test-${randomUUID()}`, ...(shown.session ? getLessonIdentity(shown.session) : { lessonKey: 'none', runId: 'none' }) }
 }
 
 export async function stopBackend(backend: ChildProcess) {

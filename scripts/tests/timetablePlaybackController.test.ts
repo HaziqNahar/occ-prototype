@@ -77,7 +77,7 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
 
 {
   const session = sessionWithRows([timetableRow()])
-  const now = new Date(2026, 0, 1, 10, 6, 0)
+  const now = new Date('2026-01-01T10:06:00+08:00')
 
   assert.equal(createAutomaticTimetablePlaybackPlans(session, {}, now).length, 1)
   assert.equal(createAutomaticTimetablePlaybackPlans(session, { SKG: 'OCCM' }, now).length, 0)
@@ -111,7 +111,7 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
         : train
     )),
   }
-  const now = new Date(2026, 0, 1, 10, 6, 0)
+  const now = new Date('2026-01-01T10:06:00+08:00')
 
   assert.equal(createAutomaticTimetablePlaybackPlans(session, {}, now).length, 0)
 }
@@ -131,14 +131,14 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
         : train
     )),
   }
-  const now = new Date(2026, 0, 1, 10, 6, 0)
+  const now = new Date('2026-01-01T10:06:00+08:00')
 
   assert.equal(createAutomaticTimetablePlaybackPlans(session, {}, now).length, 0)
 }
 
 {
   const session = sessionWithRows([timetableRow()])
-  const plan = createAutomaticTimetablePlaybackPlans(session, {}, new Date(2026, 0, 1, 10, 6, 0))[0]
+  const plan = createAutomaticTimetablePlaybackPlans(session, {}, new Date('2026-01-01T10:06:00+08:00'))[0]
 
   assert.ok(plan)
 
@@ -153,15 +153,16 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
 
 {
   const session = sessionWithRows([timetableRow()])
-  const plan = createAutomaticTimetablePlaybackPlans(session, {}, new Date(2026, 0, 1, 10, 0, 0))[0]
+  const plan = createAutomaticTimetablePlaybackPlans(session, {}, new Date('2026-01-01T10:00:00+08:00'))[0]
 
   assert.ok(plan)
   assert.ok(plan.routeSteps)
   assert.equal(plan.steps.length > 3, true)
   assert.equal(
     plan.steps.some((step) => (
-      step.segmentId === 'rail-1115'
-      || (step.segmentId.startsWith('rail-P') && step.segmentId !== 'rail-P609' && step.segmentId !== 'rail-P611')
+      (step.segmentId === 'rail-1115' || step.segmentId.startsWith('rail-P'))
+      // The confirmed crossovers: RT1 launch, and R1104_704 from PGCN (photo 20260226_102645).
+      && !['rail-P609', 'rail-P611', 'rail-P1103', 'rail-1115', 'rail-P1100'].includes(step.segmentId)
     )),
     false,
   )
@@ -171,16 +172,16 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
   const nextRail = plan.steps[1].segmentId
 
   assert.equal(first.lineMap.routeSegments[firstRail].status, 'DISPATCHED')
-  assert.equal(first.lineMap.routeSegments[nextRail].status, 'DISPATCHED')
+  assert.equal(first.lineMap.routeSegments[nextRail].status, 'SET', 'the block ahead is not red (144457 06:20)')
 
   const advanced = applyTimetablePlaybackStepSession(first, plan, 2)
   const currentRail = plan.steps[2].segmentId
   const nextAheadRail = plan.steps[3].segmentId
 
   assert.equal(advanced.lineMap.routeSegments[firstRail].status, 'UNSET')
-  assert.equal(advanced.lineMap.routeSegments[nextRail].status, 'UNSET')
+  assert.equal(advanced.lineMap.routeSegments[nextRail].status, 'DISPATCHED', 'the tail block')
   assert.equal(advanced.lineMap.routeSegments[currentRail].status, 'DISPATCHED')
-  assert.equal(advanced.lineMap.routeSegments[nextAheadRail].status, 'DISPATCHED')
+  assert.equal(advanced.lineMap.routeSegments[nextAheadRail].status, 'SET')
 
   const finalStepIndex = plan.steps.length - 1
   const final = applyTimetablePlaybackStepSession(advanced, plan, finalStepIndex)
@@ -199,7 +200,7 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
     stationPoint: 'SKG',
     stationTime: '10:00:00',
   })])
-  const plan = createAutomaticTimetablePlaybackPlans(session, {}, new Date(2026, 0, 1, 10, 5, 0))[0]
+  const plan = createAutomaticTimetablePlaybackPlans(session, {}, new Date('2026-01-01T10:05:00+08:00'))[0]
 
   assert.ok(plan)
 
@@ -227,7 +228,7 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
     stationPoint: 'SKG',
     stationTime: '10:00:00',
   })])
-  const plan = createAutomaticTimetablePlaybackPlans(session, {}, new Date(2026, 0, 1, 10, 0, 0))[0]
+  const plan = createAutomaticTimetablePlaybackPlans(session, {}, new Date('2026-01-01T10:00:00+08:00'))[0]
 
   assert.ok(plan)
   assert.equal(plan.platformStops[0]?.platformCode, 'SKG')
@@ -262,7 +263,7 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
   let session = sessionWithRows([timetableRow()])
   const scheduledCallbacks: Array<{ callback: () => void; delayMs: number; id: number }> = []
   const timeoutIds = scheduleTimetablePlaybackRun({
-    now: new Date(2026, 0, 1, 10, 6, 0),
+    now: new Date('2026-01-01T10:06:00+08:00'),
     routeControlModes: {},
     scheduleTimeout: (callback, delayMs) => {
       const id = scheduledCallbacks.length + 1
@@ -288,7 +289,7 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
 
 {
   let session = sessionWithRows([timetableRow()])
-  const plan = createAutomaticTimetablePlaybackPlans(session, {}, new Date(2026, 0, 1, 10, 6, 0))[0]
+  const plan = createAutomaticTimetablePlaybackPlans(session, {}, new Date('2026-01-01T10:06:00+08:00'))[0]
   const scheduledCallbacks: Array<{ callback: () => void; delayMs: number; id: number }> = []
 
   assert.ok(plan)
@@ -321,7 +322,7 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
 
 {
   const baseSession = sessionWithRows([timetableRow()])
-  const plan = createAutomaticTimetablePlaybackPlans(baseSession, {}, new Date(2026, 0, 1, 10, 6, 0))[0]
+  const plan = createAutomaticTimetablePlaybackPlans(baseSession, {}, new Date('2026-01-01T10:06:00+08:00'))[0]
   const session = {
     ...baseSession,
     trains: baseSession.trains.map((train) => (
@@ -355,7 +356,7 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
 
 {
   const baseSession = sessionWithRows([timetableRow()])
-  const plan = createAutomaticTimetablePlaybackPlans(baseSession, {}, new Date(2026, 0, 1, 10, 6, 0))[0]
+  const plan = createAutomaticTimetablePlaybackPlans(baseSession, {}, new Date('2026-01-01T10:06:00+08:00'))[0]
   const session = {
     ...baseSession,
     trains: baseSession.trains.map((train) => (
@@ -553,7 +554,7 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
 // the rest of the trip runs later instead of jumping past the blockage.
 {
   const baseSession = sessionWithRows([timetableRow()])
-  const plan = createAutomaticTimetablePlaybackPlans(baseSession, {}, new Date(2026, 0, 1, 10, 6, 0))[0]
+  const plan = createAutomaticTimetablePlaybackPlans(baseSession, {}, new Date('2026-01-01T10:06:00+08:00'))[0]
 
   assert.ok(plan)
 
@@ -603,4 +604,98 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
   session = { ...session, trains: session.trains.map((train) => (train.id === '350' ? { ...train, lineMapVisible: false } : train)) }
   runNext()
   assert.deepEqual({ x: train312().x, y: train312().y }, blockingPoint)
+}
+
+// One train per platform at PGC too. Door Fault with Train 336 held at PGC SB
+// (PGCS, rail-1108) started at 17:11:00, while the timetable has Train 355
+// (1219, PGCS 17:10:27, out as 2220 at 17:12:57) turning back there: 355 is
+// not stood on top of 336 (builder D's Door Fault run).
+{
+  const { createNelTimetableRows } = await import('../../src/data/nelTimetable')
+  const { placeFaultTrain } = await import('../../src/training-scenarios/faultLocation')
+  const { getPgcTurnbackStandingTrains } = await import('../../src/screens/line-map/pgcTurnback')
+  const rows = createNelTimetableRows()
+  const nowSeconds = (17 * 3600) + (11 * 60)
+
+  assert.ok(getPgcTurnbackStandingTrains(rows, nowSeconds).some((item) => item.trainId === '355' && item.segmentId === 'rail-1108'), 'the timetable has 355 at PGCS')
+  const base = createInitialSession()
+  const session = { ...base, trains: placeFaultTrain(base.trains, { station: 'PGC', track: 'SB', trainId: '336' }, 0) }
+  const started = applyTimetablePlaybackRunStart(session, [], new Set(['336']), new Set(), { nowSeconds, rows })
+  const held = started.trains.find((train) => train.id === '336')!
+  const onTop = started.trains.filter((train) => train.id !== '336' && train.lineMapVisible
+    && Math.abs(train.x - held.x) <= 25 && Math.abs(train.y - held.y) <= 100)
+
+  assert.deepEqual(onTop.map((train) => train.id), [], 'no train stood on the held 336')
+  // Without a train there, the turnback train stands on its platform as before.
+  const alone = applyTimetablePlaybackRunStart(base, [], new Set(), new Set(), { nowSeconds, rows })
+
+  assert.equal(alone.trains.find((train) => train.id === '355')?.occupancySegmentId, 'rail-1108')
+
+  // At 17:12:57 (2220 out of PGCS) 355 does not come out from under 336: its
+  // first step waits while 336 holds the platform, and goes once it is clear.
+  const { createTimetablePlaybackPlans } = await import('../../src/screens/line-map/timetablePlayback')
+  const { isTimetableStepBlockedByTrainAhead } = await import('../../src/screens/line-map/timetablePlaybackController')
+  const departure = createTimetablePlaybackPlans(rows.filter((row) => row.sched === '2220'), new Date('2026-01-01T17:12:58+08:00'))[0]
+  const firstMove = departure.steps.findIndex((step) => step.segmentId !== 'rail-1108')
+
+  assert.equal(departure.steps[firstMove - 1]?.segmentId, 'rail-1108')
+  assert.equal(isTimetableStepBlockedByTrainAhead(started, departure, firstMove), true, '355 waits while 336 holds PGCS')
+  const cleared = { ...started, trains: started.trains.map((train) => (train.id === '336' ? { ...train, lineMapVisible: false } : train)) }
+
+  assert.equal(isTimetableStepBlockedByTrainAhead(cleared, departure, firstMove), false)
+}
+
+// The same at PGC NB (PGCN, rail-1109): a held train there keeps the
+// platform and the timetable's turnback train is not stood on it (combined
+// e2e run: 358 drawn on held 303 at x 4460-4464, y 205).
+{
+  const { createNelTimetableRows } = await import('../../src/data/nelTimetable')
+  const { placeFaultTrain } = await import('../../src/training-scenarios/faultLocation')
+  const { getPgcTurnbackStandingTrains } = await import('../../src/screens/line-map/pgcTurnback')
+  const rows = createNelTimetableRows()
+  const nowSeconds = (15 * 3600) + (53 * 60)
+  const standing = getPgcTurnbackStandingTrains(rows, nowSeconds).find((item) => item.segmentId === 'rail-1109')
+
+  assert.ok(standing, 'a turnback train stands at PGCN at 15:53')
+  const heldId = standing.trainId === '303' ? '304' : '303'
+  const base = createInitialSession()
+  const session = { ...base, trains: placeFaultTrain(base.trains, { station: 'PGC', track: 'NB', trainId: heldId }, 0) }
+  const started = applyTimetablePlaybackRunStart(session, [], new Set([heldId]), new Set(), { nowSeconds, rows })
+  const held = started.trains.find((train) => train.id === heldId)!
+  const onTop = started.trains.filter((train) => train.id !== heldId && train.lineMapVisible
+    && Math.abs(train.x - held.x) <= 25 && Math.abs(train.y - held.y) <= 100)
+
+  assert.deepEqual(onTop.map((train) => train.id), [], `no train stood on the held ${heldId} at PGCN`)
+}
+
+// Load stands the turnback train first; at Start the Door Fault is set on
+// that same platform. One train per block, and no train is taken off the map
+// to make room (P0, 17 Dec 2026): the fault happens to the turnback train
+// standing there, which stays on its platform, held (before, a second train
+// was put on it and the turnback train then left the map: 358 on 303 at PGCN
+// in the combined e2e run).
+{
+  const { createNelTimetableRows } = await import('../../src/data/nelTimetable')
+  const { findFaultPlatformTrain, placeFaultTrain } = await import('../../src/training-scenarios/faultLocation')
+  const { getPgcTurnbackStandingTrains } = await import('../../src/screens/line-map/pgcTurnback')
+  const { findBlockClashes } = await import('../../src/screens/line-map/trainOccupancy')
+  const rows = createNelTimetableRows()
+  const nowSeconds = (15 * 3600) + (53 * 60)
+  const standing = getPgcTurnbackStandingTrains(rows, nowSeconds).find((item) => item.segmentId === 'rail-1109')!
+  const loadedTargetId = standing.trainId === '303' ? '304' : '303'
+  const loaded = applyTimetablePlaybackRunStart(createInitialSession(), [], new Set(), new Set(), { nowSeconds, rows })
+
+  assert.equal(loaded.trains.find((train) => train.id === standing.trainId)?.occupancySegmentId, 'rail-1109')
+  const location = { station: 'PGC', track: 'NB' as const, trainId: loadedTargetId }
+  const faultTrainId = findFaultPlatformTrain(loaded.trains, location)
+
+  assert.equal(faultTrainId, standing.trainId, 'the fault is on the train standing at PGCN')
+  const session = { ...loaded, trains: placeFaultTrain(loaded.trains, { ...location, trainId: faultTrainId! }, 0) }
+  const started = applyTimetablePlaybackRunStart(session, [], new Set([faultTrainId!]), new Set(), { nowSeconds, rows })
+  const held = started.trains.find((train) => train.id === faultTrainId)!
+
+  assert.deepEqual(findBlockClashes(started.trains), [], 'one train on the PGCN block')
+  assert.equal(held.lineMapVisible, true, 'the turnback train stays on the map')
+  assert.equal(held.status, 'HOLD', 'held by its door fault')
+  assert.equal(started.trains.find((train) => train.id === loadedTargetId)?.lineMapVisible, loaded.trains.find((train) => train.id === loadedTargetId)?.lineMapVisible, 'the train named at Load is not put down')
 }

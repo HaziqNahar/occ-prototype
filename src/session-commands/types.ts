@@ -2,7 +2,6 @@ import type { CommsRequest } from '../comms/commsCatalog'
 import type { InspectorPage, TrainAuxiliaryView } from '../components/train-control/trainControlTypes'
 import type { TrainDoorCommand } from '../components/train-control/trainCommandState'
 import type { NelTimetableName } from '../data/nelTimetable'
-import type { TimetablePlaybackPlan } from '../screens/line-map/timetablePlayback'
 import type { FaultLocation } from '../training-scenarios/faultLocation'
 import type { TrainingScenarioKind } from '../training-scenarios/types'
 import type { TrainingAid } from '../trainingAids'
@@ -12,7 +11,6 @@ import type {
   OccSessionState,
   RouteControlMode,
   ScenarioNoticeTone,
-  TimetableClockState,
   TimetableViewDirection,
   TrainCommand,
   TrainDirection,
@@ -46,8 +44,10 @@ export type TimetableTripAction =
   | 'Trip modification'
   | 'Creation of additional trips'
 
-// Train simulation output from the session's clock-owner Line Map window
-// (sessionMeta.simulationOwner); the server refuses it from any other window. It may move trains and routes, never tasks, evidence or score.
+// Timetable traffic from the session's simulation-owner Line Map window
+// (sessionMeta.simulationOwner); the server refuses it from any other window.
+// It may move timetable trains and their routes, never a server-run train,
+// tasks, evidence, score or the clock.
 export type SimTrainPatch = Pick<TrainState, 'id'> & Partial<Pick<
   TrainState,
   | 'direction'
@@ -74,16 +74,10 @@ export type SimKeyedPatch<T> = {
 export type SimPatch = {
   platformDoorStates?: SimKeyedPatch<LineMapPlatformDoorState>
   routeSegments?: SimKeyedPatch<LineMapRouteSegmentState>
-  timetableClock?: TimetableClockState
   timetableRows?: Array<{ index: number; state: string; train: string }>
   trains?: SimTrainPatch[]
 }
 
-// Scenario progress that happens while the timetable runs a launched train.
-// The server checks the train really is where the event says before scoring it.
-export type SimScenarioEvent =
-  | { plan: TimetablePlaybackPlan; stepIndex: number; type: 'TIMETABLE_STEP' }
-  | { plan: TimetablePlaybackPlan; type: 'TIMETABLE_COMPLETE' }
 
 export type SessionCommand =
   // Trainer console
@@ -96,7 +90,7 @@ export type SessionCommand =
       trainingMode: TrainingMode
       type: 'LOAD_SCENARIO'
     }
-  | { trainId: string; type: 'ASSIGN_LAUNCH_TRAIN' }
+  | { type: 'START_SCENARIO' }
   | { state: 'PAUSE' | 'RESUME' | 'COMPLETE'; type: 'SET_SCENARIO_STATE' }
   | { label: string; taskId: string; type: 'CONFIRM_TASK' }
   | { type: 'RESET_SCENARIO' }
@@ -136,8 +130,8 @@ export type SessionCommand =
       trainId: string
       type: 'ARRIVAL_DESTINATION'
     }
-  | { routeLabel: string; trainId: string; type: 'TRAIN_DEPARTURE' }
-  | { depotLeg: boolean; launchHandoff: boolean; routeLabel: string; trainId: string; type: 'MANUAL_ROUTE_COMPLETED' }
+  // The route comes from the session (the train's position and destination), not the message.
+  | { trainId: string; type: 'TRAIN_DEPARTURE' }
   | { text: string; tone: ScenarioNoticeTone; type: 'SHOW_NOTICE' }
   // Monitor 03 Timetable
   | { direction?: TimetableViewDirection; station?: string; type: 'SET_TIMETABLE_VIEW' }
@@ -147,7 +141,7 @@ export type SessionCommand =
   // Calls panel (Monitor 01 and 02)
   | { request: CommsRequest; type: 'LOG_CALL' }
   // Line map train simulation
-  | { events?: SimScenarioEvent[]; patch: SimPatch; type: 'SIM_UPDATE' }
+  | { patch: SimPatch; type: 'SIM_UPDATE' }
 
 export type SessionCommandType = SessionCommand['type']
 
@@ -155,10 +149,17 @@ export type SessionCommandResult = {
   accepted: boolean
   reason?: string
   session: OccSessionState
+  // Refused because the simulator does not have the function (the reason says
+  // so). The simulator's limit, not the trainee's: never a wrong command and
+  // not counted as a wrong action.
+  unsupported?: boolean
 }
 
 export type SessionCommandContext = {
   actor: SessionActor
+  // The server instant the command is applied (serverTime.ts). Tests pass it;
+  // otherwise it is read once per command.
+  now?: number
 }
 
 // Display row identity for an alarm summary row. Rows are only ever prepended,

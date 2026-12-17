@@ -34,7 +34,7 @@ function timetableRow(overrides: Partial<TimetableRow> = {}): TimetableRow {
         train: '314',
       }),
     ],
-    new Date(2026, 0, 1, 10, 6, 0),
+    new Date('2026-01-01T10:06:00+08:00'),
   )
 
   assert.deepEqual(decisions.map((decision) => decision.trainId).sort(), ['312', '314'])
@@ -58,7 +58,7 @@ function timetableRow(overrides: Partial<TimetableRow> = {}): TimetableRow {
         train: '999',
       }),
     ],
-    new Date(2026, 0, 1, 10, 6, 0),
+    new Date('2026-01-01T10:06:00+08:00'),
   )
 
   assert.deepEqual(decisions.map((decision) => decision.trainId), ['312'])
@@ -77,7 +77,7 @@ function timetableRow(overrides: Partial<TimetableRow> = {}): TimetableRow {
         stationTime: '10:15:00',
       }),
     ],
-    new Date(2026, 0, 1, 10, 16, 0),
+    new Date('2026-01-01T10:16:00+08:00'),
   )
 
   assert.equal(decisions.length, 1)
@@ -88,7 +88,7 @@ function timetableRow(overrides: Partial<TimetableRow> = {}): TimetableRow {
 {
   const decisions = createTimetableServiceDecisions(
     createNelTimetableRows(),
-    new Date(2026, 0, 1, 6, 22, 0),
+    new Date('2026-01-01T06:22:00+08:00'),
   )
   const trainIds = decisions.map((decision) => decision.trainId)
 

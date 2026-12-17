@@ -22,7 +22,8 @@ import {
 
 function assertTimetableStepsExcludeGuideRails(routeName: string, segmentIds: readonly string[]) {
   assert.equal(
-    segmentIds.some((segmentId) => segmentId.startsWith('rail-P') || segmentId === 'rail-1115'),
+    // Only the PGC crossovers of R1104_704 (photo 20260226_102645).
+    segmentIds.some((segmentId) => (segmentId.startsWith('rail-P') || segmentId === 'rail-1115') && !['rail-P1103', 'rail-1115', 'rail-P1100'].includes(segmentId)),
     false,
     `${routeName} must not include P-guide rails or rail-1115`,
   )

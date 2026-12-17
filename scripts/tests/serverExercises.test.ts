@@ -5,7 +5,7 @@ import path from 'node:path'
 import type { ExerciseSummary } from '../../src/exerciseClient'
 import type { SessionSnapshotMessage } from '../../src/session-commands/protocol'
 import type { SessionCommand } from '../../src/session-commands/types'
-import { startBackend, stopBackend, TEST_PASSWORD, testTrainee } from './support/backend'
+import { commandTags, startBackend, stopBackend, TEST_PASSWORD, testTrainee } from './support/backend'
 
 // One trainer, two trainees in separate exercises. See docs/production-plan.md, phase 5.
 const dataDir = await mkdtemp(path.join(tmpdir(), 'occ-exercises-'))
@@ -108,8 +108,8 @@ try {
   // A trainee cannot read or act in the other exercise.
   assert.equal((await api(`/api/session?session=${one.code}`, bea)).status, 403)
 
-  const command = (token: string, sessionCommand: SessionCommand, sessionId?: string) => (
-    api('/api/session/commands', token, { body: { command: sessionCommand, sessionId, sourceId: 'test' } })
+  const command = async (token: string, sessionCommand: SessionCommand, sessionId?: string) => (
+    api('/api/session/commands', token, { body: { command: sessionCommand, ...(await commandTags(server.baseUrl, token, sessionId)), sessionId, sourceId: 'test' } })
   )
 
   assert.equal((await command(bea, { trainId: '317', type: 'SELECT_TRAIN', view: 'menu' }, one.id)).status, 403)
@@ -125,6 +125,7 @@ try {
   }, two.id)
 
   assert.equal(load.body.accepted, true)
+  assert.equal((await command(trainer, { type: 'START_SCENARIO' }, two.id)).body.accepted, true)
   assert.equal(((await api(`/api/session?session=${two.code}`, trainer)).body.session as SessionSnapshotMessage['session']).scenarioMode, 'RUNNING')
   assert.equal(((await api(`/api/session?session=${one.code}`, trainer)).body.session as SessionSnapshotMessage['session']).scenarioMode, 'IDLE')
 

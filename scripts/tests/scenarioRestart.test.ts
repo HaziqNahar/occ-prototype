@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { acknowledgesScenarioAlarm } from '../../src/alarmAcknowledgement'
-import { loadScenario } from '../../src/session-commands/trainerCommands'
+import { loadScenario, startScenario } from '../../src/session-commands/trainerCommands'
 import { createInitialSession } from '../../src/sessionState'
 
 const options = {
@@ -11,8 +11,13 @@ const options = {
   trainingMode: 'PRACTICE',
 } as const
 const initial = createInitialSession()
-const first = loadScenario(initial, { ...options, faultLocation: { station: 'SKG', track: 'NB', trainId: '321' } }).session
-const second = loadScenario(first, { ...options, faultLocation: { station: 'PGL', track: 'SB', trainId: '353' } }).session
+const now = Date.UTC(2026, 11, 11, 0, 0)
+// Load, then Start: the incident happens at Start.
+const run = (session: typeof initial, faultLocation: { station: string; track: 'NB' | 'SB'; trainId: string }) => (
+  startScenario(loadScenario(session, { ...options, faultLocation }, now).session, now).session
+)
+const first = run(initial, { station: 'SKG', track: 'NB', trainId: '321' })
+const second = run(first, { station: 'PGL', track: 'SB', trainId: '353' })
 
 // The first run's train is placed and held at SKG.
 const firstTrain = first.trains.find((train) => train.id === '321')!

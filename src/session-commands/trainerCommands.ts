@@ -1,15 +1,13 @@
-import { prependAlarmRows } from '../alarmAcknowledgement'
 import { normalizeNelTimetableName } from '../data/nelTimetable'
 import type { NelTimetableName } from '../data/nelTimetable'
 import { appendScenarioEvidence, createScenarioEvidence } from '../scenario'
-import { createSummaryEvent, formatScenarioTime } from '../scenarioWorkflow'
-import { clearPreviousScenarioRun, createResetSessionState, updateSessionLifecycle } from '../sessionState'
+import { clearPreviousScenarioRun, createResetSessionState } from '../sessionState'
 import {
   applyTrainingScenarioRuntimeEvent,
+  armTrainingScenario,
   completeTrainingScenarioDefinitionTask,
-  createTrainingScenarioStartSession,
+  createTrainingScenarioLoadSession,
   findTrainingScenarioDefinition,
-  getActiveTrainingScenarioTargetTrainId,
   getTrainingScenarioCompletionBlockers,
   getTrainingScenarioDefinition,
   pickRandomFaultLocation,
@@ -17,12 +15,22 @@ import {
 } from '../trainingScenarios'
 import type { FaultLocation } from '../training-scenarios/faultLocation'
 import { applyScenarioStartFleetRoutes, clearRunFleetRoutes } from '../training-scenarios/fleetRoutes'
-import { bindScenarioTargetForRuntimeEvent } from '../training-scenarios/targetSelection'
+import { LESSON_TIMETABLE } from '../training-scenarios/launchLessonTrains'
+import { advanceTimedLesson, getTimedLesson, hasFixedLessonTime, prepareTimedLesson, startTimedLesson } from '../training-scenarios/timedLesson'
 import type { TrainingScenarioKind } from '../training-scenarios/types'
-import type { MonitorAlarmRow, OccSessionState, TrainingMode } from '../types'
+import type { OccSessionState, TrainingMode } from '../types'
+import { getNotFinishedLine } from '../training-scenarios/notFinished'
+import { isLineMapNeededToResume, LINE_MAP_STILL_LOST_REASON } from './lineMapLost'
+import { isTraineeSignedOut, TRAINEE_SIGNED_OUT_NOTE } from './traineeSignOut'
+import { createTimetableStateAt } from '../screens/line-map/timetablePlaybackController'
+import { getServerControlledTrainIds } from '../training-scenarios/trainMovement'
+import { getTimetableClockNow } from '../timetableClockState'
+import { checkRunPhaseGuard, isRunActive } from './runGuards'
+import { appendRunControlEvidence, canTransitionRun, transitionRun } from './runState'
 import type { SessionCommandResult } from './types'
 
-// Trainer console commands: load, pause/resume/complete, confirm tasks, reset.
+// Trainer console commands: load, start, pause/resume/complete, confirm
+// steps, reset. The run's phase and clock change only through runState.ts.
 
 const CONSOLE = 'IOS Scenario Runtime'
 
@@ -58,25 +66,6 @@ export function isScenarioDuration(value: unknown): value is string {
   return typeof value === 'string' && /^\d{2}:[0-5]\d$/.test(value) && value !== '00:00'
 }
 
-function createConsoleEvent(message: string, value: string, tone: MonitorAlarmRow['tone'], trainId?: string): MonitorAlarmRow {
-  return {
-    asset: trainId ? `EMU/${trainId}/TRN/OCC` : 'IOS/TRAINER/OCC',
-    level: 'S',
-    message,
-    time: formatScenarioTime(),
-    tone,
-    value,
-  }
-}
-
-function prependConsoleEvent(session: OccSessionState, event: MonitorAlarmRow): OccSessionState {
-  return {
-    ...session,
-    alarmSummaryRows: prependAlarmRows([createSummaryEvent(event, 'yellow')], session.alarmSummaryRows),
-    eventRows: [event, ...session.eventRows].slice(0, 4),
-  }
-}
-
 // Switching timetable rebuilds the trains, but the class is the same session:
 // keep the joined trainees, the code they joined with and the screens.
 function keepSessionPeople(reset: OccSessionState, loaded: OccSessionState): OccSessionState {
@@ -93,6 +82,36 @@ function keepSessionPeople(reset: OccSessionState, loaded: OccSessionState): Occ
   }
 }
 
+// Moves, hand-set destinations and routing modes belong to one run.
+function clearRunMoves(session: OccSessionState): OccSessionState {
+  return {
+    ...session,
+    routeControlModes: {},
+    trains: session.trains.map((train) => {
+      if (!train.movement && !train.arrivalDestination) {
+        return train
+      }
+
+      const next = { ...train, ...(train.movement ? { isMoving: false } : {}) }
+
+      delete next.movement
+      delete next.arrivalDestination
+      return next
+    }),
+  }
+}
+
+// The line as a new session has it: every train off the map at its roster
+// place, the planned timetable, no route or platform door set.
+function withCleanLine(session: OccSessionState, clean: OccSessionState): OccSessionState {
+  return {
+    ...session,
+    lineMap: clean.lineMap,
+    timetableRows: clean.timetableRows,
+    trains: clean.trains,
+  }
+}
+
 export function loadScenario(
   loaded: OccSessionState,
   options: {
@@ -103,98 +122,168 @@ export function loadScenario(
     timetableName: NelTimetableName
     trainingMode: TrainingMode
   },
+  now: number,
 ): SessionCommandResult {
-  const timetableName = normalizeNelTimetableName(options.timetableName)
   const definition = findTrainingScenarioDefinition(options.kind, options.incident)
-  // A different timetable changes the train roster, so start from a clean session.
+  const lesson = getTimedLesson(definition.id)
+  const timedLesson = Boolean(lesson)
+  // A timed lesson always runs on the timetable its trains come from.
+  const timetableName = timedLesson ? LESSON_TIMETABLE : normalizeNelTimetableName(options.timetableName)
+  // A different timetable changes the train roster, so start from a clean
+  // session. The run before is stopped first: its moves, hand-set
+  // destinations and routing modes do not carry into this one.
   const base = loaded.timetableName === timetableName
-    ? clearRunFleetRoutes(clearPreviousScenarioRun(loaded))
+    ? clearRunFleetRoutes(clearPreviousScenarioRun(clearRunMoves(loaded)))
     : keepSessionPeople(
-        createResetSessionState(options.trainingMode, Date.now(), (loaded.scenarioRevision ?? 0) + 1, timetableName),
+        createResetSessionState(options.trainingMode, now, (loaded.scenarioRevision ?? 0) + 1, timetableName),
         loaded,
       )
+  // A timed lesson's line is worked out afresh for its start time: no train,
+  // trip, route or timetable mark from before the Load carries into it (P0,
+  // 17 Dec 2026). The exercise, its people and the history stay.
+  const start = timedLesson ? withCleanLine(base, createResetSessionState(options.trainingMode, now, 0, timetableName)) : base
   // Each run puts the fault on a different train, station and bound.
-  const armed = applyScenarioStartFleetRoutes(createTrainingScenarioStartSession(
-    { ...base, trainingMode: options.trainingMode },
+  const chosen = applyScenarioStartFleetRoutes(createTrainingScenarioLoadSession(
+    { ...start, trainingMode: options.trainingMode },
     definition.kind,
     definition.incident,
     { faultLocation: options.faultLocation ?? pickRandomFaultLocation(base) },
   ), definition.kind)
+  // Loaded, not started: the trainee can open the monitors; the run (and its
+  // clock) starts with the trainer's Start. A timed lesson's timetable stops
+  // where it is; any other scenario's timetable runs live.
+  // A lesson with its own time (a timed lesson's deadlines, the Train Door
+  // Fault's 2 minutes) keeps its definition's duration, whatever was sent:
+  // the console does not show a time target for it (OCC-09, OCC-10).
+  const duration = hasFixedLessonTime(definition.id) ? definition.duration : options.duration
+  const ready = transitionRun({
+    ...chosen,
+    activeScenario: { ...chosen.activeScenario, duration },
+  }, { startSeconds: lesson?.startSeconds, timedLesson, type: 'LOAD' }, { now })
 
-  return accepted({ ...armed, activeScenario: { ...armed.activeScenario, duration: options.duration } })
+  return accepted(lesson ? prepareTimedLesson(showLessonStartLine(ready, now)) : ready)
 }
 
-// The trainer chooses the launch train for the trainee. Selecting it on the
-// Line Map stays the trainee's step, so this earns none of their points.
-export function assignLaunchTrain(current: OccSessionState, trainId: string): SessionCommandResult {
-  const result = bindScenarioTargetForRuntimeEvent(current, { source: CONSOLE, trainId, type: 'TRAIN_SELECTED' })
+// A loaded lesson shows the line as it is at the lesson's start time (Haziq,
+// 16 Dec 2026): the timetable put on the map by the playback's own steps
+// (createTimetableStateAt), the lesson trains off the map until their time
+// (as at Start), and the SOP's fleeted route still set and fleeted.
+let lessonStartTrafficOn = true
 
-  return result.allowed ? accepted(result.next) : refused(current, result.next)
+// Tests only: a server test with no Line Map (so no timetable playback to move
+// the traffic on) loads a lesson onto an empty line, as before (on again at its end).
+export function setLessonStartTrafficForTests(on: boolean) {
+  lessonStartTrafficOn = on
 }
 
-export function setScenarioState(current: OccSessionState, action: 'PAUSE' | 'RESUME' | 'COMPLETE'): SessionCommandResult {
+function showLessonStartLine(ready: OccSessionState, now: number): OccSessionState {
+  if (!lessonStartTrafficOn) {
+    return ready
+  }
+
+  const lessonTrainIds = new Set([
+    ...(getTimedLesson(ready.activeScenario.id)?.trains.map((train) => train.trainId) ?? []),
+    ...getServerControlledTrainIds(ready),
+  ])
+  const withoutLessonTrains = startTimedLesson(ready)
+
+  return createTimetableStateAt(withoutLessonTrains, getTimetableClockNow(ready.timetableClock, now), lessonTrainIds)
+}
+
+// Start: the run begins and its time counts from now. The incident happens
+// (armTrainingScenario). A timed lesson's timetable jumps to the lesson's
+// start time and runs at real speed.
+export function startScenario(current: OccSessionState, now: number): SessionCommandResult {
+  if (!canTransitionRun(current, 'START')) {
+    return { accepted: false, reason: 'No loaded scenario is waiting to start.', session: current }
+  }
+
   const definition = getTrainingScenarioDefinition(current.activeScenario.id)
-
-  if (definition.id === 'idle') {
-    return { accepted: false, reason: 'No scenario is loaded.', session: current }
-  }
-
-  const nextMode = action === 'PAUSE' ? 'PAUSED' as const : action === 'RESUME' ? 'RUNNING' as const : 'COMPLETE' as const
-  const event = createConsoleEvent(
-    `IOS scenario ${action.toLowerCase()}: ${definition.title}`,
-    nextMode,
-    action === 'PAUSE' ? 'orange' : 'yellow',
-    getActiveTrainingScenarioTargetTrainId(current),
+  const lesson = getTimedLesson(definition.id)
+  const started = transitionRun(
+    appendRunControlEvidence(current, 'Scenario start', `${definition.title} started by the trainer.`),
+    { startSeconds: lesson?.startSeconds, type: 'START' },
+    { now },
   )
+  const armed = armTrainingScenario(started, now)
 
-  if (action === 'COMPLETE') {
-    const openRequiredTasks = getTrainingScenarioCompletionBlockers(current)
-
-    if (openRequiredTasks.length > 0) {
-      return {
-        accepted: false,
-        reason: `Cannot complete yet. Open: ${openRequiredTasks.map((task) => task.label).join(', ')}.`,
-        session: current,
-      }
-    }
-
-    const guard = applyTrainingScenarioRuntimeEvent(current, { source: CONSOLE, type: 'SCENARIO_REVIEWED' })
-
-    return guard.allowed ? accepted(prependConsoleEvent(guard.next, event)) : refused(current, guard.next)
-  }
-
-  const noticeText = `${definition.title} ${action === 'PAUSE' ? 'paused' : 'resumed'} by the trainer.`
-
-  return accepted(prependConsoleEvent({
-    ...current,
-    evidenceLog: appendScenarioEvidence(
-      current.evidenceLog,
-      createScenarioEvidence(CONSOLE, `Scenario ${action.toLowerCase()}`, 'info', noticeText),
-    ),
-    scenarioMode: nextMode,
-    scenarioNotice: { text: noticeText, tone: 'info' },
-    sessionMeta: updateSessionLifecycle(current.sessionMeta, nextMode),
-  }, event))
+  return accepted(lesson ? advanceTimedLesson(startTimedLesson(armed), now) : armed)
 }
 
-// The trainer confirms a step they observed (a call, a radio message).
-export function confirmTask(current: OccSessionState, taskId: string, label: string): SessionCommandResult {
+function pauseOrResume(current: OccSessionState, action: 'PAUSE' | 'RESUME', now: number): SessionCommandResult {
+  // A lesson resumes only with its trainee signed in and their Line Map back,
+  // whatever paused it (R9, R10): otherwise it would pause again at once.
+  if (action === 'RESUME' && isRunActive(current) && isTraineeSignedOut(current)) {
+    return { accepted: false, reason: TRAINEE_SIGNED_OUT_NOTE, session: current }
+  }
+
+  if (action === 'RESUME' && isLineMapNeededToResume(current, now)) {
+    return { accepted: false, reason: LINE_MAP_STILL_LOST_REASON, session: current }
+  }
+
+  const definition = getTrainingScenarioDefinition(current.activeScenario.id)
+  const noticeText = `${definition.title} ${action === 'PAUSE' ? 'paused' : 'resumed'} by the trainer.`
+  const recorded: OccSessionState = {
+    ...appendRunControlEvidence(current, action === 'PAUSE' ? 'Run paused' : 'Run resumed', noticeText),
+    scenarioNotice: { text: noticeText, tone: 'info' },
+  }
+
+  return accepted(transitionRun(recorded, action === 'PAUSE' ? { reason: 'TRAINER', type: 'PAUSE' } : { type: 'RESUME' }, { now }))
+}
+
+// Complete always ends the run. Every step done is a Pass; steps still open
+// are recorded Not done and the result is Stopped (the trainer ended it before
+// it finished). The console asks first when steps are open.
+function completeRun(current: OccSessionState, now: number): SessionCommandResult {
+  const openSteps = getTrainingScenarioCompletionBlockers(current)
+  // The trainer's review step counts only where the scenario allows it now.
+  const review = applyTrainingScenarioRuntimeEvent(current, { source: CONSOLE, type: 'SCENARIO_REVIEWED' })
+  const reviewed = review.allowed ? review.next : current
+  const detail = openSteps.length > 0
+    ? `Ended by the trainer. ${getNotFinishedLine(current)}`
+    : 'Ended by the trainer. Every step done.'
+  const ended = transitionRun(appendRunControlEvidence(reviewed, 'Run completed', detail), {
+    outcome: openSteps.length === 0
+      ? { openStepIds: [], reason: 'COMPLETED', result: 'PASS' }
+      : { openStepIds: openSteps.map((task) => task.id), reason: 'STOPPED', result: 'STOPPED' },
+    type: 'END',
+  }, { now })
+
+  return accepted({
+    ...ended,
+    scenarioNotice: { text: openSteps.length === 0 ? 'Lesson ended: Pass.' : 'Lesson ended: Stopped.', tone: 'info' },
+  })
+}
+
+export function setScenarioState(current: OccSessionState, action: 'PAUSE' | 'RESUME' | 'COMPLETE', now: number): SessionCommandResult {
+  const refusal = checkRunPhaseGuard(current, { state: action, type: 'SET_SCENARIO_STATE' }, { name: CONSOLE, role: 'trainer' })
+
+  if (refusal) {
+    return { accepted: false, reason: refusal, session: current }
+  }
+
+  return action === 'COMPLETE' ? completeRun(current, now) : pauseOrResume(current, action, now)
+}
+
+// The trainer confirms a step they observed (a call, a radio message). It goes
+// to the console's Live feed only; a paused run stays paused.
+export function confirmTask(current: OccSessionState, taskId: string): SessionCommandResult {
+  const refusal = checkRunPhaseGuard(current, { label: '', taskId, type: 'CONFIRM_TASK' }, { name: CONSOLE, role: 'trainer' })
+
+  if (refusal) {
+    return { accepted: false, reason: refusal, session: current }
+  }
+
   const guard = completeTrainingScenarioDefinitionTask(current, taskId, CONSOLE)
 
-  if (!guard.allowed) {
-    return refused(current, guard.next)
-  }
-
-  const event = createConsoleEvent(`IOS scenario task confirmed: ${label}`, 'DONE', 'yellow', getActiveTrainingScenarioTargetTrainId(current))
-
-  return accepted(prependConsoleEvent(guard.next, event))
+  return guard.allowed ? accepted(guard.next) : refused(current, guard.next)
 }
 
-// The trainer's Aids switch. Aids never show in Assessment or Player, so the
+// The trainer's Tips switch. Tips never show in Assessment or Player, so the
 // switch only exists for Practice runs.
 export function setTrainingAids(current: OccSessionState, enabled: boolean): SessionCommandResult {
   if (current.trainingMode !== 'PRACTICE') {
-    return { accepted: false, reason: 'Training aids are only for Practice runs.', session: current }
+    return { accepted: false, reason: 'Tips are only for Practice runs.', session: current }
   }
 
   if (current.trainingAids === enabled) {
@@ -205,21 +294,21 @@ export function setTrainingAids(current: OccSessionState, enabled: boolean): Ses
     ...current,
     evidenceLog: appendScenarioEvidence(
       current.evidenceLog,
-      createScenarioEvidence(CONSOLE, `Training aids ${enabled ? 'on' : 'off'}`, 'info', `Training aids switched ${enabled ? 'on' : 'off'} by the trainer.`),
+      createScenarioEvidence(CONSOLE, `Tips ${enabled ? 'on' : 'off'}`, 'info', `Tips switched ${enabled ? 'on' : 'off'} by the trainer.`),
     ),
     trainingAids: enabled,
   })
 }
 
-export function resetScenario(current: OccSessionState): SessionCommandResult {
-  return accepted(resetTrainingScenarioRuntime(current))
+export function resetScenario(current: OccSessionState, now: number): SessionCommandResult {
+  return accepted(resetTrainingScenarioRuntime(current, now))
 }
 
 // A whole new session: new code, nobody joined, trains at baseline.
-export function resetSession(current: OccSessionState, trainingMode: TrainingMode, timetableName: NelTimetableName): SessionCommandResult {
+export function resetSession(current: OccSessionState, trainingMode: TrainingMode, timetableName: NelTimetableName, now: number): SessionCommandResult {
   return accepted(createResetSessionState(
     trainingMode,
-    Date.now(),
+    now,
     (current.scenarioRevision ?? 0) + 1,
     normalizeNelTimetableName(timetableName),
   ))

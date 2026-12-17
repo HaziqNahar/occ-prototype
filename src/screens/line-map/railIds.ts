@@ -69,7 +69,7 @@ const ROUTE_SEGMENT_RAIL_PART_IDS: Record<string, readonly string[]> = {
 }
 
 const SHAPED_TRACK_RAIL_IDS: Record<string, string> = {
-  'bgk-rt2-right-edge': 'rail-RT2-edge',
+  'bgk-rt2-right-edge': 'rail-609',
   'bgk-rt1-left-edge': 'rail-RT1',
   'bgk-rt1-right-edge': 'rail-611',
 }

@@ -1,3 +1,4 @@
+import { serverNowMs } from './serverTime'
 import {
   getScenarioAssessmentRows,
   getScenarioAssessmentSummary,
@@ -14,9 +15,21 @@ import {
   scoreTrainingScenario,
 } from './trainingScenarios'
 import { formatDuration } from './history'
-import { isWrongAction } from './scenario'
 import { getRunElapsedSeconds } from './sessionState'
 import type { OccSessionState } from './types'
+import { LESSON_TIMING_SOURCE } from './training-scenarios/launchLessonTrains'
+
+// Why a lesson failed, as the Report's first "To discuss" line; the saved run
+// keeps it for History. The reason is in the run's outcome; a lesson writes it
+// under LESSON_TIMING_SOURCE too.
+export function getFailReason(session: OccSessionState, result: string) {
+  if (session.scenarioMode !== 'COMPLETE' || result !== 'FAIL') {
+    return undefined
+  }
+
+  return session.runLedger.outcome?.text
+    ?? session.evidenceLog.find((evidence) => evidence.source === LESSON_TIMING_SOURCE)?.action
+}
 
 type ScenarioReportTimelineEntry = {
   // Who did it, when the server recorded a person.
@@ -46,7 +59,7 @@ function getScenarioDurationSeconds(session: OccSessionState) {
     ?? parseTime(session.sessionMeta.createdAt)
   const completedAt = parseTime(session.assessmentMetrics.completedAt)
     ?? parseTime(session.sessionMeta.completedAt)
-  const fallbackEnd = Number.isFinite(session.updatedAt) ? session.updatedAt : Date.now()
+  const fallbackEnd = Number.isFinite(session.updatedAt) ? session.updatedAt : serverNowMs()
   const endedAt = completedAt ?? fallbackEnd
 
   if (!startedAt || endedAt < startedAt) {
@@ -85,9 +98,10 @@ function buildTaskMetric(task: ScenarioAssessmentRow) {
     label: task.label,
     monitor: task.monitor,
     owner: task.owner,
-    scoreContribution: task.scoreContribution,
     stage: task.stageLabel,
     status: task.statusLabel,
+    // A lesson with several trains: the train the step is for (History's step table).
+    trainId: task.trainId,
     validationMode: task.validationMode,
     weight: task.weight,
   }
@@ -116,25 +130,24 @@ export function buildScenarioReport(session: OccSessionState) {
 
   return {
     archiveSummary: {
-      // Practice aids used (not taken off the score).
+      // Tips used in Practice.
       aidsUsed: session.assessmentMetrics.aidsUsed,
       averageResponseSeconds,
       completedTasks: scenarioScore.completedTasks,
       durationLabel: formatDuration(durationSeconds),
       durationSeconds,
       evidenceCount: session.evidenceLog.length,
+      failReason: getFailReason(session, scenarioScore.result),
       lateTasks: session.assessmentMetrics.lateTasks,
       missedTasks: missedTasks.length,
       onTimeTasks: session.assessmentMetrics.onTimeTasks,
-      rejectedActions: scenarioScore.rejectedActions,
       rejectedEvidenceCount,
-      // The trainee's refused actions, oldest first: the run's wrong actions.
-      refusals: timeline.filter(isWrongAction).map((event) => event.detail || event.title),
+      // The trainee's refused actions, oldest first, from the run's ledger (the evidence log keeps only its last 400 rows).
+      refusals: session.runLedger.refusals,
       result: scenarioScore.result,
       scenarioId: session.activeScenario.id,
       scenarioKind: definition.kind,
       scenarioTitle: session.activeScenario.title,
-      score: scenarioScore.score,
       selectedTrainId: selectedTrain?.id,
       targetTrainId: targetTrain?.id,
       taskMetrics: assessmentRows.map(buildTaskMetric),
@@ -151,7 +164,6 @@ export function buildScenarioReport(session: OccSessionState) {
     categorisedEvidenceLog,
     evidenceGroups,
     missedTasks,
-    rejectedActionCount: scenarioScore.rejectedActions,
     resultLabel: scenarioScore.result,
     scenarioKind: definition.kind,
     scenarioScore,

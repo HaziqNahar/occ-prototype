@@ -41,9 +41,11 @@ const plan: TimetablePlaybackPlan = {
   via: ['SKG'],
 }
 
+// An RT1 insertion not yet at SKG NB (still to run out of RT1) with too
+// little time left for its RT1 run.
 const launchPlan: TimetablePlaybackPlan = {
   endSeconds: 600,
-  firstStepIndex: SKG_TIMETABLE_LAUNCH_PLATFORM_STEP_INDEX,
+  firstStepIndex: SKG_TIMETABLE_LAUNCH_PLATFORM_STEP_INDEX - 1,
   from: 'SKG',
   panelCode: 'SKG',
   platformStops: [{ platformCode: 'SKG', stepIndex: SKG_TIMETABLE_LAUNCH_PLATFORM_STEP_INDEX, track: 'NB' }],
@@ -134,8 +136,8 @@ function timetablePathPlan(routePath: (typeof TIMETABLE_LINE_MAP_ROUTE_PATH_DEFI
 
   assert.equal(
     schedule.find((entry) => !entry.platformDoorPhase && entry.stepIndex === 3)?.delayMs,
-    16500,
-    'next rail step must wait until the platform door cycle has returned to normal',
+    15500,
+    'next rail step must wait until the platform door cycle has returned to normal (arrival 2000 + 13500, not added again)',
   )
 }
 
@@ -249,7 +251,7 @@ function timetablePathPlan(routePath: (typeof TIMETABLE_LINE_MAP_ROUTE_PATH_DEFI
       { delayMs: 0, platformDoorPhase: 'CYCLING', stepIndex: 2 },
       { delayMs: 5500, platformDoorPhase: 'UNKNOWN_AFTER', stepIndex: 2 },
       { delayMs: 8000, platformDoorPhase: 'NORMAL', stepIndex: 2 },
-      { delayMs: 16500, platformDoorPhase: 'ROUTE_STEP', stepIndex: 3 },
+      { delayMs: 8500, platformDoorPhase: 'ROUTE_STEP', stepIndex: 3 },
     ],
     'a refresh during a door hold must keep the train pinned at the station stop before the next rail step',
   )
@@ -284,6 +286,15 @@ function timetablePathPlan(routePath: (typeof TIMETABLE_LINE_MAP_ROUTE_PATH_DEFI
     6400,
     'SKG platform door sequence must begin after the visible RT1 launch lead-in reaches rail-617',
   )
+}
+
+// Already at SKG NB (its arrival time has passed: a reload during its dwell):
+// it stays at the platform and leaves on time, it does not run out of RT1 again.
+{
+  const schedule = createTimetablePlaybackSchedule([{ ...launchPlan, firstStepIndex: SKG_TIMETABLE_LAUNCH_PLATFORM_STEP_INDEX }])
+  const routeEntries = schedule.filter((entry) => !entry.platformDoorPhase && !entry.completeRoute)
+
+  assert.equal(routeEntries.some((entry) => entry.stepIndex < SKG_TIMETABLE_LAUNCH_PLATFORM_STEP_INDEX), false, 'no RT1 lead-in once at SKG NB')
 }
 
 {

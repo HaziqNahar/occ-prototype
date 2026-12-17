@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { CSSProperties } from 'react'
 import footerAdminIcon from '../assets/toolbar-icons/admin.png'
 import footerCardIcon from '../assets/toolbar-icons/card.png'
@@ -22,7 +22,6 @@ import footerUtilityIcon from '../assets/toolbar-icons/utility.png'
 import footerWindowPairIcon from '../assets/toolbar-icons/window_pair.png'
 import footerWindowPanelIcon from '../assets/toolbar-icons/window_panel.png'
 import { MONITOR_WIDTH } from '../screens/line-map/model'
-import LiveScadaClock from './LiveScadaClock'
 import { ToolbarButton } from './ScadaSvgToolbarButton'
 
 export function ScadaDomButton({
@@ -32,6 +31,7 @@ export function ScadaDomButton({
   label,
   onClick,
   style,
+  title,
 }: {
   className?: string
   disabled?: boolean
@@ -39,6 +39,8 @@ export function ScadaDomButton({
   label: string
   onClick?: () => void
   style?: CSSProperties
+  // Why a disabled control does nothing.
+  title?: string
 }) {
   return (
     <button
@@ -46,6 +48,7 @@ export function ScadaDomButton({
       disabled={disabled}
       onClick={onClick}
       style={style}
+      title={title}
       type="button"
     >
       {icon ? (
@@ -58,33 +61,10 @@ export function ScadaDomButton({
   )
 }
 
-const DOM_WEEKDAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-
-function formatDomClock(date: Date) {
-  const pad = (value: number) => String(value).padStart(2, '0')
-
-  return {
-    date: `${DOM_WEEKDAY_LABELS[date.getDay()]}, ${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()}`,
-    time: `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`,
-  }
-}
-
+// The footer clock is not shown on the trainee monitors (Haziq, 11 Dec): its
+// slot stays, empty, so nothing else in the footer moves.
 function ScadaDomClock() {
-  const [now, setNow] = useState(() => new Date())
-  const display = formatDomClock(now)
-
-  useEffect(() => {
-    const intervalId = window.setInterval(() => setNow(new Date()), 1000)
-
-    return () => window.clearInterval(intervalId)
-  }, [])
-
-  return (
-    <div className="scada-dom-clock" title={`Current workstation time: ${display.time} ${display.date}`}>
-      <span>{display.time}</span>
-      <span>{display.date}</span>
-    </div>
-  )
+  return <div aria-hidden="true" className="scada-dom-clock scada-dom-clock--hidden" data-testid="footer-clock-slot" />
 }
 
 function FooterIconStrip({
@@ -279,8 +259,7 @@ export function CommonFooterSvg({ active: initialActive, leftMode: initialLeftMo
       <rect x="898" y="52" width="166" height="36" fill="#c8cede" stroke="#fff" strokeWidth="2" />
       <text aria-hidden="true" className="svg-status-text" x="981" y="68" textAnchor="middle"> </text>
       <text className="svg-status-text" x="981" y="82" textAnchor="middle">[ TSR1 ] @ OCC</text>
-      <rect x="1122" y="52" width="144" height="36" fill="#c8cede" stroke="#fff" strokeWidth="2" />
-      <LiveScadaClock height={36} width={144} x={1122} y={52} />
+      {/* The footer clock's slot (x 1122, 144 × 36) stays empty: not shown on the trainee monitors. */}
     </g>
   )
 }

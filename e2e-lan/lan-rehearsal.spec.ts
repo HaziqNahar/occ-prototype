@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import type { BrowserContext, Page } from '@playwright/test'
 import { platformData } from '../src/screens/line-map/model'
 import { findTrainingScenarioDefinition } from '../src/trainingScenarios'
+import { postSessionCommand } from '../e2e/support/sessionCommands'
 
 // LAN rehearsal against the production build on the bundled server: one trainer
 // and two trainees, each in their own browser profile (as on separate PCs),
@@ -140,13 +141,13 @@ test('one trainer and two trainees run separate exercises on the LAN build', asy
 
   const definition = findTrainingScenarioDefinition('PSD_FAULT', 'PSD obstructed')
   const coach = (page: Page) => page.getByRole('complementary', { name: 'Practice coach' })
-  const aidsSwitch = (index: number) => exercises[index].getByRole('button', { name: /^Aids (on|off)$/ })
+  const aidsSwitch = (index: number) => exercises[index].getByRole('button', { name: /^Tips (on|off)$/ })
 
   // Practice (trainee 1): the coach is on every monitor and helps on the Line Map.
   const practice = trainees[0]
 
   await show(0)
-  await expect(aidsSwitch(0)).toHaveText('Aids on')
+  await expect(aidsSwitch(0)).toHaveText('Tips on')
 
   for (const page of [practice.alarms, practice.lineMap, practice.timetable]) {
     await expect(coach(page)).toBeVisible()
@@ -177,7 +178,7 @@ test('one trainer and two trainees run separate exercises on the LAN build', asy
 
   await show(1)
   await expect(aidsSwitch(1)).toBeDisabled()
-  await expect(aidsSwitch(1)).toHaveText('Aids off')
+  await expect(aidsSwitch(1)).toHaveText('Tips off')
   await expect(assessed.lineMap.locator('.line-map-dom-root')).toBeVisible()
 
   for (const page of [assessed.alarms, assessed.lineMap, assessed.timetable]) {
@@ -207,7 +208,7 @@ test('one trainer and two trainees run separate exercises on the LAN build', asy
     }
     const trainId = session.activeScenario.targetTrainId
     const send = async (command: Record<string, unknown>) => {
-      const response = await request.post('/api/session/commands', { data: { command, sourceId: 'lan-rehearsal' }, headers })
+      const response = await postSessionCommand(request, { data: { command, sourceId: 'lan-rehearsal' }, headers })
 
       expect((await response.json() as { accepted: boolean }).accepted).toBe(true)
     }
@@ -225,9 +226,9 @@ test('one trainer and two trainees run separate exercises on the LAN build', asy
   // The console follows both exercises live; the trainer completes each.
   for (const [index, exercise] of exercises.entries()) {
     await show(index)
-    await expect(exercise.locator('.trainer-console-checklist .trainer-console-panel-head span')).toHaveText(/^6 of 7$/)
+    await expect(exercise.getByRole('region', { name: 'Scenario status' })).toContainText('6 / 7')
     await exercise.getByRole('button', { name: 'Complete', exact: true }).click()
-    await expect(exercise.getByRole('region', { name: 'Scenario status' }).getByText('COMPLETE', { exact: true })).toBeVisible()
+    await expect(exercise.getByRole('region', { name: 'Scenario status' }).getByText('ENDED', { exact: true })).toBeVisible()
   }
 
   for (const trainee of trainees) {
@@ -240,21 +241,21 @@ test('one trainer and two trainees run separate exercises on the LAN build', asy
   const runs = consolePage.locator('.history-runs')
 
   for (const trainee of TRAINEES) {
-    await expect(runs.getByRole('row', { name: new RegExp(`${trainee.name}.*Pass.*100%`) })).toHaveCount(1)
+    await expect(runs.getByRole('row', { name: new RegExp(`${trainee.name}.*Pass`) })).toHaveCount(1)
   }
 
-  // The Practice run records the aids used (not taken off the score); the
+  // The Practice run records the tips used; the
   // Assessment run has none to show.
-  const summary = consolePage.locator('.history-summary')
+  const summary = consolePage.locator('.history-detail .run-record-head')
   const discuss = consolePage.locator('.history-detail .report-discuss')
 
   await runs.getByRole('row', { name: new RegExp(TRAINEES[0].name) }).click()
   await expect(discuss).toContainText('Show me 1 · Locate 1')
   await consolePage.keyboard.press('Escape')
   await runs.getByRole('row', { name: new RegExp(TRAINEES[1].name) }).click()
-  await expect(summary).toContainText('wrong actions')
-  await expect(summary).not.toContainText('hint')
-  await expect(discuss).not.toContainText('Used hints')
+  await expect(summary).not.toContainText('wrong actions')
+  await expect(summary).not.toContainText('tip')
+  await expect(discuss).not.toContainText('Used tips')
 
   // A trainee's progress shows only their own run.
   await trainees[1].lobby.getByRole('button', { name: 'My progress' }).click()

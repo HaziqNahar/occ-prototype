@@ -1,12 +1,23 @@
 import {
+  getRouteStepIndex,
+  HGN_TO_PGCS_MAINLINE_ROUTE_STEPS,
+  PGCN_TO_HGN_MAINLINE_ROUTE_STEPS,
+  PGCN_TO_SKG_MAINLINE_ROUTE_STEPS,
+  SKG_TO_PGCS_TIMETABLE_ROUTE_STEPS,
+  HGN_TO_PGC_MAINLINE_ROUTE_STEPS,
+  HGN_TO_PGL_MAINLINE_ROUTE_STEPS,
+  HGN_TO_SKG_NB_APPROACH_ROUTE_STEPS,
+  HGN_TO_SKG_NB_BGK_PLATFORM_STEP_INDEX,
+  PGC_TO_HGN_MAINLINE_ROUTE_STEPS,
   PGC_TO_SKG_MAINLINE_ROUTE_STEPS,
+  PGL_TO_HGN_MAINLINE_ROUTE_STEPS,
   PGL_TO_SKG_MAINLINE_ROUTE_STEPS,
   PGC_TO_RT2_DEPOT_ROUTE_STEPS,
   PGC_TO_RT2_DEPOT_TIMETABLE_ROUTE_STEPS,
   RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS,
-  SKG_TO_PGC_MAINLINE_ROUTE_STEPS,
   SKG_TIMETABLE_LAUNCH_PLATFORM_STEP_INDEX,
-  SKG_TO_PGL_MAINLINE_ROUTE_STEPS,
+  SKG_TO_HGN_SB_BGK_PLATFORM_STEP_OFFSET,
+  SKG_TO_HGN_SB_DEPARTURE_ROUTE_STEPS,
   SKG_TO_PGC_TIMETABLE_ROUTE_STEPS,
   SKG_TO_PGL_TIMETABLE_ROUTE_STEPS,
 } from './trainMovementRoutes'
@@ -17,6 +28,9 @@ import {
 } from './routeDefinitions'
 
 export type LineMapRoutePathOwner = 'manual' | 'timetable'
+// The SKG NB platform step on the HGN-first upper path (after the HGN-BGK-SKG approach).
+const HGN_TO_SKG_NB_SKG_PLATFORM_STEP_INDEX = HGN_TO_SKG_NB_APPROACH_ROUTE_STEPS.length
+
 export type ManualRouteDestinationKind = 'ANY' | 'RT2_DEPOT' | 'SKG' | 'SKG_NB_LAUNCH'
 
 export type ManualLineMapRoutePathDefinition = {
@@ -63,6 +77,9 @@ export type TimetableRouteLocation =
   | 'WLH'
 
 export type TimetablePlatformStopDefinition = {
+  // How long a timetable train stands here, ms (its dwell; the plan sets it
+  // from the timetable, timetablePlayback.ts). None: the door cycle alone.
+  holdMs?: number
   platformCode: Extract<TimetableRouteLocation, 'BGK' | 'PGC' | 'PGL' | 'SKG'>
   stepIndex: number
   track: 'NB' | 'SB'
@@ -72,6 +89,9 @@ export type TimetableRoutePathMatcher = {
   anyOf?: readonly TimetableRoutePathMatcher[]
   destinationAny?: readonly TimetableRouteLocation[]
   originAny?: readonly TimetableRouteLocation[]
+  // The PGC platform the trip ends at (NB) or starts from (SB), as the
+  // timetable names it.
+  pgcPlatform?: 'PGCN' | 'PGCS'
   run?: 'NB' | 'SB'
   stationAny?: readonly TimetableRouteLocation[]
 }
@@ -85,6 +105,8 @@ export type TimetableLineMapRoutePathDefinition = {
   panelCode: string
   routeLabel: string
   signalRouteRefs?: readonly string[]
+  // Steps at the start / end of the path that no signal route covers (the HGN-BGK-SKG stretch has no signal routes defined).
+  stepsOutsideSignalRoutes?: { leading?: number; trailing?: number }
   platformStops?: readonly TimetablePlatformStopDefinition[]
   steps: readonly TrainRouteAnimationStep[]
   to: TimetableRouteLocation
@@ -179,6 +201,112 @@ export const TIMETABLE_LINE_MAP_ROUTE_PATH_DEFINITIONS: readonly TimetableLineMa
   {
     disallowGuideRails: true,
     from: 'SKG',
+    id: 'timetable-skg-to-pgcs',
+    match: {
+      destinationAny: ['PGC'],
+      originAny: ['SKG'],
+      pgcPlatform: 'PGCS',
+      run: 'NB',
+    },
+    owner: 'timetable',
+    panelCode: 'SKG',
+    routeLabel: 'Timetable path RT1 launch to SKG/PGL/PGC upper mainline, PGCS',
+    platformStops: [
+      { platformCode: 'SKG', stepIndex: SKG_TIMETABLE_LAUNCH_PLATFORM_STEP_INDEX, track: 'NB' },
+      { platformCode: 'PGL', stepIndex: SKG_TIMETABLE_LAUNCH_PLATFORM_STEP_INDEX + 7, track: 'NB' },
+      { platformCode: 'PGC', stepIndex: SKG_TO_PGCS_TIMETABLE_ROUTE_STEPS.length - 1, track: 'SB' },
+    ],
+    signalRouteRefs: [
+      'Route R655_617',
+      'Route R619_701',
+      'Route R701_705',
+      'Route R705_707',
+      'Route R707_1101',
+      'Route R1101_1109',
+    ],
+    steps: SKG_TO_PGCS_TIMETABLE_ROUTE_STEPS,
+    to: 'PGC',
+  },
+  {
+    disallowGuideRails: true,
+    from: 'HGN',
+    id: 'timetable-hgn-through-to-pgcs',
+    match: {
+      destinationAny: ['PGC'],
+      pgcPlatform: 'PGCS',
+      run: 'NB',
+      stationAny: ['SKG'],
+    },
+    owner: 'timetable',
+    panelCode: 'SKG',
+    routeLabel: 'Timetable path HGN/BGK/SKG/PGL/PGC upper mainline, PGCS',
+    platformStops: [
+      { platformCode: 'BGK', stepIndex: HGN_TO_SKG_NB_BGK_PLATFORM_STEP_INDEX, track: 'NB' },
+      { platformCode: 'SKG', stepIndex: HGN_TO_SKG_NB_SKG_PLATFORM_STEP_INDEX, track: 'NB' },
+      { platformCode: 'PGL', stepIndex: HGN_TO_SKG_NB_SKG_PLATFORM_STEP_INDEX + 7, track: 'NB' },
+      { platformCode: 'PGC', stepIndex: HGN_TO_PGCS_MAINLINE_ROUTE_STEPS.length - 1, track: 'SB' },
+    ],
+    signalRouteRefs: [
+      'Route R617_619',
+      'Route R619_701',
+      'Route R701_705',
+      'Route R705_707',
+      'Route R707_1101',
+      'Route R1101_1109',
+    ],
+    stepsOutsideSignalRoutes: { leading: HGN_TO_SKG_NB_APPROACH_ROUTE_STEPS.length },
+    steps: HGN_TO_PGCS_MAINLINE_ROUTE_STEPS,
+    to: 'PGC',
+  },
+  {
+    disallowGuideRails: true,
+    from: 'PGC',
+    id: 'timetable-pgcn-to-hgn',
+    match: {
+      destinationAny: ['HBF', 'HGN'],
+      originAny: ['PGC'],
+      pgcPlatform: 'PGCN',
+      run: 'SB',
+    },
+    owner: 'timetable',
+    panelCode: 'PGC',
+    routeLabel: 'Timetable path PGC to HGN lower mainline, PGCN',
+    platformStops: [
+      { platformCode: 'PGC', stepIndex: 0, track: 'NB' },
+      { platformCode: 'PGL', stepIndex: getRouteStepIndex(PGCN_TO_HGN_MAINLINE_ROUTE_STEPS, 'rail-710'), track: 'SB' },
+      { platformCode: 'SKG', stepIndex: getRouteStepIndex(PGCN_TO_HGN_MAINLINE_ROUTE_STEPS, 'rail-618'), track: 'SB' },
+      { platformCode: 'BGK', stepIndex: getRouteStepIndex(PGCN_TO_HGN_MAINLINE_ROUTE_STEPS, 'rail-618') + 1 + SKG_TO_HGN_SB_BGK_PLATFORM_STEP_OFFSET, track: 'SB' },
+    ],
+    signalRouteRefs: ['Route R1104_704', 'Route R704_700', 'Route R700_608'],
+    stepsOutsideSignalRoutes: { trailing: SKG_TO_HGN_SB_DEPARTURE_ROUTE_STEPS.length },
+    steps: PGCN_TO_HGN_MAINLINE_ROUTE_STEPS,
+    to: 'HGN',
+  },
+  {
+    disallowGuideRails: true,
+    from: 'PGC',
+    id: 'timetable-pgcn-to-skg',
+    match: {
+      destinationAny: ['SKG'],
+      originAny: ['PGC'],
+      pgcPlatform: 'PGCN',
+      run: 'SB',
+    },
+    owner: 'timetable',
+    panelCode: 'PGC',
+    routeLabel: 'Timetable path PGC to SKG lower mainline, PGCN',
+    platformStops: [
+      { platformCode: 'PGC', stepIndex: 0, track: 'NB' },
+      { platformCode: 'PGL', stepIndex: getRouteStepIndex(PGCN_TO_SKG_MAINLINE_ROUTE_STEPS, 'rail-710'), track: 'SB' },
+      { platformCode: 'SKG', stepIndex: getRouteStepIndex(PGCN_TO_SKG_MAINLINE_ROUTE_STEPS, 'rail-618'), track: 'SB' },
+    ],
+    signalRouteRefs: ['Route R1104_704', 'Route R704_700', 'Route R700_608'],
+    steps: PGCN_TO_SKG_MAINLINE_ROUTE_STEPS,
+    to: 'SKG',
+  },
+  {
+    disallowGuideRails: true,
+    from: 'SKG',
     id: 'timetable-skg-to-pgl-upper-mainline',
     match: {
       originAny: ['SKG'],
@@ -232,8 +360,8 @@ export const TIMETABLE_LINE_MAP_ROUTE_PATH_DEFINITIONS: readonly TimetableLineMa
   },
   {
     disallowGuideRails: true,
-    from: 'SKG',
-    id: 'timetable-skg-through-to-pgl-upper-mainline',
+    from: 'HGN',
+    id: 'timetable-hgn-through-to-pgl-upper-mainline',
     match: {
       stationAny: ['SKG'],
       destinationAny: ['PGL'],
@@ -241,10 +369,11 @@ export const TIMETABLE_LINE_MAP_ROUTE_PATH_DEFINITIONS: readonly TimetableLineMa
     },
     owner: 'timetable',
     panelCode: 'SKG',
-    routeLabel: 'Timetable path SKG/PGL upper mainline',
+    routeLabel: 'Timetable path HGN/BGK/SKG/PGL upper mainline',
     platformStops: [
-      { platformCode: 'SKG', stepIndex: 0, track: 'NB' },
-      { platformCode: 'PGL', stepIndex: 7, track: 'NB' },
+      { platformCode: 'BGK', stepIndex: HGN_TO_SKG_NB_BGK_PLATFORM_STEP_INDEX, track: 'NB' },
+      { platformCode: 'SKG', stepIndex: HGN_TO_SKG_NB_SKG_PLATFORM_STEP_INDEX, track: 'NB' },
+      { platformCode: 'PGL', stepIndex: HGN_TO_SKG_NB_SKG_PLATFORM_STEP_INDEX + 7, track: 'NB' },
     ],
     signalRouteRefs: [
       'Route R617_619',
@@ -252,13 +381,14 @@ export const TIMETABLE_LINE_MAP_ROUTE_PATH_DEFINITIONS: readonly TimetableLineMa
       'Route R701_705',
       'Route R705_707',
     ],
-    steps: SKG_TO_PGL_MAINLINE_ROUTE_STEPS,
+    stepsOutsideSignalRoutes: { leading: HGN_TO_SKG_NB_APPROACH_ROUTE_STEPS.length },
+    steps: HGN_TO_PGL_MAINLINE_ROUTE_STEPS,
     to: 'PGL',
   },
   {
     disallowGuideRails: true,
-    from: 'SKG',
-    id: 'timetable-skg-through-to-pgc-upper-mainline',
+    from: 'HGN',
+    id: 'timetable-hgn-through-to-pgc-upper-mainline',
     match: {
       stationAny: ['SKG'],
       destinationAny: ['PGC'],
@@ -266,11 +396,12 @@ export const TIMETABLE_LINE_MAP_ROUTE_PATH_DEFINITIONS: readonly TimetableLineMa
     },
     owner: 'timetable',
     panelCode: 'SKG',
-    routeLabel: 'Timetable path SKG/PGL/PGC upper mainline',
+    routeLabel: 'Timetable path HGN/BGK/SKG/PGL/PGC upper mainline',
     platformStops: [
-      { platformCode: 'SKG', stepIndex: 0, track: 'NB' },
-      { platformCode: 'PGL', stepIndex: 7, track: 'NB' },
-      { platformCode: 'PGC', stepIndex: 14, track: 'NB' },
+      { platformCode: 'BGK', stepIndex: HGN_TO_SKG_NB_BGK_PLATFORM_STEP_INDEX, track: 'NB' },
+      { platformCode: 'SKG', stepIndex: HGN_TO_SKG_NB_SKG_PLATFORM_STEP_INDEX, track: 'NB' },
+      { platformCode: 'PGL', stepIndex: HGN_TO_SKG_NB_SKG_PLATFORM_STEP_INDEX + 7, track: 'NB' },
+      { platformCode: 'PGC', stepIndex: HGN_TO_SKG_NB_SKG_PLATFORM_STEP_INDEX + 14, track: 'NB' },
     ],
     signalRouteRefs: [
       'Route R617_619',
@@ -281,15 +412,61 @@ export const TIMETABLE_LINE_MAP_ROUTE_PATH_DEFINITIONS: readonly TimetableLineMa
       'Route R1101_1105',
       'Route R1105_1107',
     ],
-    steps: SKG_TO_PGC_MAINLINE_ROUTE_STEPS,
+    stepsOutsideSignalRoutes: { leading: HGN_TO_SKG_NB_APPROACH_ROUTE_STEPS.length },
+    steps: HGN_TO_PGC_MAINLINE_ROUTE_STEPS,
     to: 'PGC',
+  },
+  {
+    disallowGuideRails: true,
+    from: 'PGC',
+    id: 'timetable-pgc-to-hgn-lower-mainline',
+    match: {
+      destinationAny: ['HBF', 'HGN'],
+      originAny: ['PGC'],
+      run: 'SB',
+    },
+    owner: 'timetable',
+    panelCode: 'PGC',
+    routeLabel: 'Timetable path PGC to HGN lower mainline',
+    platformStops: [
+      { platformCode: 'PGC', stepIndex: 0, track: 'SB' },
+      { platformCode: 'PGL', stepIndex: 7, track: 'SB' },
+      { platformCode: 'SKG', stepIndex: 15, track: 'SB' },
+      { platformCode: 'BGK', stepIndex: 16 + SKG_TO_HGN_SB_BGK_PLATFORM_STEP_OFFSET, track: 'SB' },
+    ],
+    signalRouteRefs: ['Route R1102_704', 'Route R704_700', 'Route R700_608'],
+    stepsOutsideSignalRoutes: { trailing: SKG_TO_HGN_SB_DEPARTURE_ROUTE_STEPS.length },
+    steps: PGC_TO_HGN_MAINLINE_ROUTE_STEPS,
+    to: 'HGN',
+  },
+  {
+    disallowGuideRails: true,
+    from: 'PGL',
+    id: 'timetable-pgl-to-hgn-lower-mainline',
+    match: {
+      destinationAny: ['HBF', 'HGN'],
+      originAny: ['PGL'],
+      run: 'SB',
+    },
+    owner: 'timetable',
+    panelCode: 'PGL',
+    routeLabel: 'Timetable path PGL to HGN lower mainline',
+    platformStops: [
+      { platformCode: 'PGL', stepIndex: 0, track: 'SB' },
+      { platformCode: 'SKG', stepIndex: 8, track: 'SB' },
+      { platformCode: 'BGK', stepIndex: 9 + SKG_TO_HGN_SB_BGK_PLATFORM_STEP_OFFSET, track: 'SB' },
+    ],
+    signalRouteRefs: ['Route R700_608'],
+    stepsOutsideSignalRoutes: { trailing: SKG_TO_HGN_SB_DEPARTURE_ROUTE_STEPS.length },
+    steps: PGL_TO_HGN_MAINLINE_ROUTE_STEPS,
+    to: 'HGN',
   },
   {
     disallowGuideRails: true,
     from: 'PGC',
     id: 'timetable-pgc-to-skg-lower-mainline',
     match: {
-      destinationAny: ['SKG', 'HBF'],
+      destinationAny: ['SKG'],
       originAny: ['PGC'],
       run: 'SB',
     },
@@ -310,7 +487,7 @@ export const TIMETABLE_LINE_MAP_ROUTE_PATH_DEFINITIONS: readonly TimetableLineMa
     from: 'PGL',
     id: 'timetable-pgl-to-skg-lower-mainline',
     match: {
-      destinationAny: ['SKG', 'HBF'],
+      destinationAny: ['SKG'],
       originAny: ['PGL'],
       run: 'SB',
     },

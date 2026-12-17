@@ -10,23 +10,25 @@ import {
   PLATFORM_SIDING_VISIBLE_ROWS,
   getPlatformSidingMenuOptions,
   getTrainServiceDirectionLabel,
+  TRAIN_TIME_AREA_REQUIRED_REASON,
 } from './trainTimeOptions'
 import type { TrainTimeSelection } from './trainTimeOptions'
-import type { TrainDepartureCommandResult } from './trainControlTypes'
+import { UNAVAILABLE_REASON } from '../../commandResult'
+import type { CommandOutcome } from '../../commandResult'
+import { useCommandResult } from '../../useCommandResult'
 import usePopupDrag from './usePopupDrag'
 import Win98HtmlButton from './Win98HtmlButton'
 
 function TrainTimeDialog({
   kind,
   onApply,
-  onConfirmDeparture,
   onClose,
   train,
 }: {
   kind: 'arrival' | 'departure'
-  // Returns false when the arrival was refused as a wrong choice (its alert shows).
-  onApply: (message: string, selection: TrainTimeSelection) => boolean | void
-  onConfirmDeparture?: (selection: TrainTimeSelection) => TrainDepartureCommandResult
+  // Sends the command; resolves with the server's answer. The dialog closes
+  // only when it is accepted, and otherwise shows the reason.
+  onApply: (label: string, selection: TrainTimeSelection) => Promise<CommandOutcome>
   onClose: () => void
   train: TrainState
 }) {
@@ -51,7 +53,9 @@ function TrainTimeDialog({
   const [platformScrollDrag, setPlatformScrollDrag] = useState<{ startIndex: number; startY: number } | null>(null)
   const [peakMode, setPeakMode] = useState<'peak' | 'not-peak'>('peak')
   const [threshold, setThreshold] = useState('0')
-  const [status, setStatus] = useState('')
+  const [note, setNote] = useState('')
+  const command = useCommandResult()
+  const status = command.result.state === 'idle' ? note : command.text
   const [timeConfirmationCommand, setTimeConfirmationCommand] = useState<string | null>(null)
   const serviceDirection = getTrainServiceDirectionLabel(train)
   const platformSidingMenuOptions = getPlatformSidingMenuOptions(station, serviceDirection)
@@ -207,12 +211,28 @@ function TrainTimeDialog({
     return `${platformSiding} - ${formattedTime} - ${peakFlag} - ${regulationHold}`
   }
 
+  const showNote = (text: string) => {
+    command.reset()
+    setNote(text)
+  }
+
   const applyArrivalTime = () => {
+    // An arrival with no destination would change nothing: say so, send nothing.
+    if (kind === 'arrival' && (!station.trim() || !platformSiding.trim())) {
+      showNote(TRAIN_TIME_AREA_REQUIRED_REASON)
+      return
+    }
+
     setTimeConfirmationCommand(getArrivalTimeCommand())
   }
 
-  const confirmArrivalTime = () => {
-    const nextStatus = `Train ${commandLabel} time setting\nCommand successful`
+  // Confirm closes the confirmation (no second send); the Status field shows
+  // Pending, then the answer. Only an accepted command closes this dialog.
+  const confirmArrivalTime = async () => {
+    if (command.pending) {
+      return
+    }
+
     const selection: TrainTimeSelection = {
       command: timeConfirmationCommand ?? getArrivalTimeCommand(),
       kind,
@@ -220,25 +240,13 @@ function TrainTimeDialog({
       station,
     }
 
-    if (kind === 'departure') {
-      const departureResult = onConfirmDeparture?.(selection)
-
-      if (departureResult && !departureResult.accepted) {
-        onApply(`${departureResult.message}\nCommand rejected`, selection)
-        setTimeConfirmationCommand(null)
-        onClose()
-        return
-      }
-    }
-
-    // A refused wrong choice: no "Command successful", and this dialog stays as it was.
-    if (onApply(nextStatus, selection) === false) {
-      setTimeConfirmationCommand(null)
-      return
-    }
-
     setTimeConfirmationCommand(null)
-    onClose()
+
+    const outcome = await command.run(`Train ${commandLabel} time setting`, () => onApply(`Train ${commandLabel} time setting`, selection))
+
+    if (outcome.accepted) {
+      onClose()
+    }
   }
 
   return (
@@ -477,9 +485,9 @@ function TrainTimeDialog({
         </fieldset>
 
         <div className="arrival-time-dialog__actions">
-          <Win98HtmlButton onClick={() => setStatus('Help selected')}>Help</Win98HtmlButton>
+          <Win98HtmlButton disabled title={UNAVAILABLE_REASON}>Help</Win98HtmlButton>
           <span />
-          <Win98HtmlButton onClick={applyArrivalTime}>Apply</Win98HtmlButton>
+          <Win98HtmlButton disabled={command.pending} onClick={applyArrivalTime}>Apply</Win98HtmlButton>
           <Win98HtmlButton onClick={onClose}>Close</Win98HtmlButton>
         </div>
       </div>
@@ -505,9 +513,9 @@ function TrainTimeDialog({
             </div>
           </fieldset>
           <div className="train-command-confirmation__actions">
-            <Win98HtmlButton onClick={() => setStatus('Help selected')}>Help</Win98HtmlButton>
+            <Win98HtmlButton disabled title={UNAVAILABLE_REASON}>Help</Win98HtmlButton>
             <span />
-            <Win98HtmlButton onClick={confirmArrivalTime}>Confirm</Win98HtmlButton>
+            <Win98HtmlButton onClick={() => void confirmArrivalTime()}>Confirm</Win98HtmlButton>
             <Win98HtmlButton onClick={() => setTimeConfirmationCommand(null)}>Cancel</Win98HtmlButton>
           </div>
         </div>

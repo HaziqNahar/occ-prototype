@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { areTrainingAidsOn } from '../trainingAids'
 import type { TrainingAid } from '../trainingAids'
-import { coachMonitorLabels, getCoachState } from '../training-scenarios/hints'
+import { serverNowMs } from '../serverTime'
+import { getPauseView } from '../session-commands/pauseReason'
+import { coachMonitorLabels, getCoachDeadline, getCoachState } from '../training-scenarios/hints'
 import type { CoachMonitor, CoachTarget } from '../training-scenarios/hints'
 import { getActiveTrainingScenarioTargetTrainId } from '../trainingScenarios'
 import type { OccSessionState } from '../types'
@@ -13,6 +15,11 @@ import type { CommandFeedback } from './useCommandFeedback'
 type TrainingCoachProps = {
   // This monitor's last refused action (piece 4).
   feedback?: CommandFeedback | null
+  // This window has lost the training server (its lock says so).
+  linkLost?: boolean
+  // The trainee's monitor lock shows the pause or lost link in its banner, so
+  // the coach does not say it again (M6); a trainer's view has no lock.
+  lockShown?: boolean
   monitor: CoachMonitor
   // Records a Show me or Locate for the run report (piece 5).
   onAidUsed?: (aid: TrainingAid) => void
@@ -24,7 +31,8 @@ const FEEDBACK_FOR_MS = 10000
 
 type Position = { left: number; top: number }
 
-type Highlight = { id: number; target: CoachTarget; variant: 'outline' | 'ring' }
+// taskId: the step it was asked for; it goes once that step is done.
+type Highlight = { id: number; target: CoachTarget; taskId?: string; variant: 'outline' | 'ring' }
 
 // Practice-mode next-step coach (docs/training-layer-plan.md, piece 2). It sits
 // over the SCADA window and never changes it. Collapsed to one line until
@@ -57,12 +65,13 @@ function clampPosition(position: Position, width: number, height: number): Posit
   }
 }
 
-function TrainingCoach({ feedback, monitor, onAidUsed, onDismissFeedback, session }: TrainingCoachProps) {
+function TrainingCoach({ feedback, linkLost = false, lockShown = false, monitor, onAidUsed, onDismissFeedback, session }: TrainingCoachProps) {
   const [expanded, setExpanded] = useState(false)
   const [position, setPosition] = useState<Position | null>(() => readPosition(monitor))
   const [highlight, setHighlight] = useState<Highlight | null>(null)
   const [missing, setMissing] = useState('')
   const panelRef = useRef<HTMLElement>(null)
+  const highlightCount = useRef(0)
   const dragRef = useRef<{ moved: boolean; offsetX: number; offsetY: number; startX: number; startY: number } | null>(null)
 
   useEffect(() => {
@@ -79,13 +88,17 @@ function TrainingCoach({ feedback, monitor, onAidUsed, onDismissFeedback, sessio
     return null
   }
 
-  const state = getCoachState(session)
+  // While paused, the step stays in view (the banner gives the pause).
+  const state = getCoachState(session, { stepWhilePaused: lockShown })
 
   if (state.kind === 'idle' || state.kind === 'complete') {
     return null
   }
 
   const hint = state.kind === 'step' ? state.hint : null
+  // A hint for a step that is done (or a run that moved on) is cleared.
+  const shownHighlight = highlight && (highlight.taskId === undefined || highlight.taskId === hint?.taskId) ? highlight : null
+  const deadline = getCoachDeadline(session, serverNowMs())
   const here = hint ? hint.monitors.length === 0 || hint.monitors.includes(monitor) : true
   const showMeTarget = hint && here && hint.monitors.includes(monitor) ? hint.target : undefined
   const scenarioTrainId = monitor === 'LINE_MAP' ? getActiveTrainingScenarioTargetTrainId(session) : ''
@@ -98,17 +111,25 @@ function TrainingCoach({ feedback, monitor, onAidUsed, onDismissFeedback, sessio
     }
 
     setMissing('')
-    setHighlight({ id: Date.now(), target, variant })
+    highlightCount.current += 1
+    setHighlight({ id: highlightCount.current, target, taskId: variant === 'outline' ? hint?.taskId : undefined, variant })
     onAidUsed?.(variant === 'ring' ? 'LOCATE' : 'SHOW_ME')
   }
   const elsewhere = hint && !here
     ? `Next step is on ${hint.monitors.map((item) => coachMonitorLabels[item]).join(' or ')}`
     : ''
-  const summary = state.kind === 'paused'
-    ? 'Paused by the trainer'
-    : state.kind === 'done'
+  // The actual cause of a pause (R11), never put down to the trainer unless
+  // the trainer paused it.
+  // A trainer looking at the monitors gets the console's line.
+  const pause = getPauseView(session, serverNowMs())
+  const pauseText = linkLost ? 'Connection lost. Reconnecting…' : lockShown ? pause?.trainee ?? '' : pause?.trainer || 'Paused.'
+  const summary = state.kind === 'paused' || (linkLost && !lockShown)
+    ? pauseText
+    : state.kind === 'waiting'
+      ? 'Wait for the trainer to start the run.'
+      : state.kind === 'done'
       ? 'All steps done. Wait for the trainer to complete the run.'
-      : elsewhere || `Next: ${hint!.label}`
+      : elsewhere || `Next: ${hint!.traineeAction ?? hint!.label}`
 
   const onPointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
     const rect = panelRef.current?.getBoundingClientRect()
@@ -187,6 +208,7 @@ function TrainingCoach({ feedback, monitor, onAidUsed, onDismissFeedback, sessio
         <span className="training-coach-summary">{summary}</span>
         <i aria-hidden="true">{expanded ? '▴' : '▾'}</i>
       </button>
+      {deadline && <p className="training-coach-deadline" data-testid="coach-deadline">{deadline}</p>}
       {feedback && (
         <div className="training-coach-feedback" key={feedback.id} role="alert">
           <span>{feedback.text}</span>
@@ -197,8 +219,12 @@ function TrainingCoach({ feedback, monitor, onAidUsed, onDismissFeedback, sessio
       )}
       {expanded && hint && state.kind === 'step' && (
         <div className="training-coach-body">
-          <small>Step {state.stepNumber} of {state.totalSteps}</small>
-          <strong>{hint.label}</strong>
+          {state.stepNumber !== undefined && <small>Step {state.stepNumber} of {state.totalSteps}</small>}
+          <strong>
+            {hint.label}
+            {hint.traineeAction && <em className="training-coach-role">Trainer</em>}
+          </strong>
+          {hint.traineeAction && here && <p className="training-coach-first">Your part: {hint.traineeAction}</p>}
           {here ? (
             <ol>
               {hint.how.map((line) => <li key={line}>{line}</li>)}
@@ -221,15 +247,16 @@ function TrainingCoach({ feedback, monitor, onAidUsed, onDismissFeedback, sessio
           {missing && <p className="training-coach-missing" role="status">{missing}</p>}
         </div>
       )}
-      {highlight && (
+      {shownHighlight && (
         <CoachHighlight
-          find={() => findTargetElement(session, highlight.target)}
-          key={highlight.id}
+          find={() => findTargetElement(session, shownHighlight.target)}
+          key={shownHighlight.id}
           onDone={(found) => {
             setHighlight(null)
             setMissing(found ? '' : 'Not on this screen right now.')
           }}
-          variant={highlight.variant}
+          reveal={(element) => shownHighlight.target.kind === 'timetableRow' || Boolean(element.closest('.train-inspector-scrollarea'))}
+          variant={shownHighlight.variant}
         />
       )}
     </aside>

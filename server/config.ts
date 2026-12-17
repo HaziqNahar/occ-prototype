@@ -29,4 +29,13 @@ export const BACKUP_KEEP = Math.max(1, Number(process.env.OCC_BACKUP_KEEP ?? 14)
 export const BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1000
 
 export const MAX_TRANSPORT_EVENTS = 80
-export const SSE_HEARTBEAT_MS = 25_000
+// A window that hears nothing for 12 s (two missed beats) shows the link as lost.
+export const SSE_HEARTBEAT_MS = 5_000
+
+// First sign-in rule: when on, a password an admin sets (a new account or a
+// reset) must be changed by its owner at their next sign-in. Off by default:
+// the initial-password policy is not decided yet. Only passwords an admin
+// sets while the rule is on are marked, so turning it on never locks out an
+// existing account, and turning it off lifts the rule from everyone.
+//   OCC_FIRST_SIGN_IN_PASSWORD_CHANGE=on
+export const FIRST_SIGN_IN_PASSWORD_CHANGE = /^(1|on|true|yes)$/i.test(process.env.OCC_FIRST_SIGN_IN_PASSWORD_CHANGE ?? '')

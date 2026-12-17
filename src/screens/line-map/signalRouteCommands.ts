@@ -1,15 +1,11 @@
 import { prependAlarmRows } from '../../alarmAcknowledgement'
-import type { LineMapRuntimeState, OccSessionState, TrainState } from '../../types'
+import type { OccSessionState, TrainState } from '../../types'
 import {
   createMonitorEvent,
   createSummaryEvent,
   upsertTimetableRow,
 } from '../../scenarioWorkflow'
 import type { LineMapSignalData } from './model'
-import {
-  createSignalRouteSetPatch,
-  createSignalRouteUnsetPatch,
-} from './scadaRouteState'
 import {
   getSignalRouteDefinition,
   isSignalRouteDefinitionCommandable,
@@ -19,12 +15,6 @@ import {
   getSignalEquipmentLabel,
   updateLineMapSignalTrackState,
 } from './lineMapRouteState'
-import {
-  withLineMapRailStateOwnership,
-} from './lineMapRailStateAuthority'
-import {
-  clearLineMapRouteSegmentStates,
-} from './lineMapRouteSegmentState'
 
 export function getSignalRouteTargetTrain(trains: readonly TrainState[], selectedTrainId: string) {
   return trains.find((train) => train.id === selectedTrainId)
@@ -82,48 +72,6 @@ export function getSignalRouteStatusText({
   }[lastCommand.kind]
 
   return tookEffect ? `Route ${lastCommand.kind}\nCommand successful` : ''
-}
-
-export function createSignalRouteSetOverrideSegments(
-  currentRouteSegments: LineMapRuntimeState['routeSegments'],
-  signal: Pick<LineMapSignalData, 'label'>,
-  routeLabel: string,
-  routeOwner: Pick<TrainState, 'id'>,
-) {
-  const routeDefinition = getSignalRouteDefinition(signal.label, routeLabel)
-
-  if (!isSignalRouteDefinitionCommandable(routeDefinition)) {
-    return currentRouteSegments
-  }
-
-  const routePatch = createSignalRouteSetPatch(routeDefinition, routeOwner, 'SET')
-
-  return withLineMapRailStateOwnership({
-    ...currentRouteSegments,
-    ...routePatch.routeSegments,
-  }, { prioritySegmentIds: routePatch.prioritySegmentIds })
-}
-
-export function createSignalRouteUnsetOverrideSegments(
-  currentRouteSegments: LineMapRuntimeState['routeSegments'],
-  signal: Pick<LineMapSignalData, 'label'>,
-  routeLabel: string,
-) {
-  const routeDefinition = getSignalRouteDefinition(signal.label, routeLabel)
-
-  if (!isSignalRouteDefinitionCommandable(routeDefinition)) {
-    return currentRouteSegments
-  }
-
-  const next = { ...currentRouteSegments }
-  const routePatch = createSignalRouteUnsetPatch(routeDefinition)
-
-  clearLineMapRouteSegmentStates(next, routePatch.removeSegmentIds)
-  clearLineMapRouteSegmentStates(next, routePatch.resetSegmentIds)
-
-  Object.assign(next, routePatch.routeSegments)
-
-  return withLineMapRailStateOwnership(next, { prioritySegmentIds: routePatch.prioritySegmentIds })
 }
 
 export function applySignalRouteSetSession(

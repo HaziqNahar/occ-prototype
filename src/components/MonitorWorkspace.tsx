@@ -90,6 +90,8 @@ function MonitorWorkspace({
     ? {
         '--scada-frame-height': `${scadaFrameHeight * scadaWindowScale}px`,
         '--scada-frame-width': `${scadaFrameWidth * scadaWindowScale}px`,
+        // The Line Map window uses it to fill the browser width at this scale.
+        '--scada-window-scale': String(scadaWindowScale),
       } as CSSProperties
     : undefined
 

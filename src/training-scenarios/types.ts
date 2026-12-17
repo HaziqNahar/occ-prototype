@@ -33,6 +33,9 @@ export type TrainingScenarioTaskDefinition = {
   // what completes it, and the step that must be done first (procedure.ts).
   procedure?: TrainingScenarioProcedureStep
   runtimeOnly?: boolean
+  // The lesson train this step is for (a lesson with several trains); without
+  // it the step is for the scenario's target train.
+  trainId?: string
   weight: number
 }
 
@@ -67,6 +70,12 @@ export type TrainingScenarioProcedureTrigger =
 export type TrainingScenarioProcedureStep = {
   // Task id of the step that must be complete first.
   after?: string
+  // Launch lessons: this lesson train's steps (SKG Manual, UNFLEET, UNSET) wait
+  // until the train before it has stopped at SKG NB and the system has given
+  // SKG back to Auto. Set on the step as written; lessonTasks turns it into
+  // afterStopOf for each later train.
+  afterPreviousGiveBack?: boolean
+  afterStopOf?: string
   on: TrainingScenarioProcedureTrigger
 }
 
@@ -106,17 +115,11 @@ export type TrainingScenarioScore = {
   completedCriticalTasks: number
   completedTasks: number
   criticalTasks: number
-  rejectedActions: number
-  result: 'IN PROGRESS' | 'NEEDS REVIEW' | 'PASS'
-  score: number
+  // FAIL: a lesson's Fail line was missed or (Assessment) a wrong command was
+  // made. STOPPED: the trainer ended the run with steps open.
+  result: 'IN PROGRESS' | 'PASS' | 'FAIL' | 'STOPPED'
   taskResults: Array<TrainingScenarioTaskDefinition & { complete: boolean }>
   totalTasks: number
-}
-
-export type TrainingScenarioLaunchTargetOption = {
-  destinationPoint: string
-  scheduleNumber: string
-  trainId: string
 }
 
 // Trainer shortcuts. The Launch and Withdrawal ones were retired when those

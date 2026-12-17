@@ -1,4 +1,5 @@
 import { MAP_SECTION_OFFSETS, platformData } from '../screens/line-map/model'
+import { findBlockClashes } from '../screens/line-map/trainOccupancy'
 import type { OccSessionState, TrainState } from '../types'
 
 // Where a fault scenario happens: the train held at a station platform, on one bound.
@@ -44,14 +45,43 @@ export function pickRandomFaultLocation(session: OccSessionState, random: () => 
   }
 }
 
-export function placeFaultTrain(trains: TrainState[], location: FaultLocation): TrainState[] {
+// now: the server instant the fault happens (the run's Start).
+function getFaultTrainPoint(location: Pick<FaultLocation, 'station' | 'track'>) {
   const platform = platformData.find((item) => item.code === location.station)
 
   if (!platform) {
-    return trains
+    return undefined
   }
 
   const x = platform.x + 4
+
+  return { x, y: location.track === 'NB' ? NORTHBOUND_TRAIN_Y : getSouthboundTrainY(x) }
+}
+
+// The train already standing on the fault platform's block, if any. One train
+// per block: the fault then happens to that train where it stands, rather than
+// a second train being put down on top of it.
+export function findFaultPlatformTrain(trains: readonly TrainState[], location: FaultLocation): string | undefined {
+  const point = getFaultTrainPoint(location)
+
+  if (!point) {
+    return undefined
+  }
+
+  const probe: TrainState = { direction: 'right', id: `fault:${location.trainId}`, lineMapVisible: true, service: location.track, status: 'HOLD', x: point.x, y: point.y }
+  const others = trains.filter((train) => train.id !== location.trainId)
+
+  return findBlockClashes([probe, ...others]).find((clash) => clash.trainIds[0] === probe.id)?.trainIds[1]
+}
+
+export function placeFaultTrain(trains: TrainState[], location: FaultLocation, now: number): TrainState[] {
+  const point = getFaultTrainPoint(location)
+
+  if (!point) {
+    return trains
+  }
+
+  const { x } = point
 
   return trains.map((train) => (
     train.id === location.trainId
@@ -59,7 +89,7 @@ export function placeFaultTrain(trains: TrainState[], location: FaultLocation): 
           ...train,
           direction: location.track === 'NB' ? 'right' as const : 'left' as const,
           // The fault stops the train at the platform: it runs late from now.
-          heldSince: Date.now(),
+          heldSince: now,
           isMoving: false,
           lateSeconds: undefined,
           lineMapVisible: true,

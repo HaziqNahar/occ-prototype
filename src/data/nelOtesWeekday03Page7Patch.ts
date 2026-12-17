@@ -1,6 +1,9 @@
 import type { NelTimetableService } from './nelOtesWeekday03Services'
 
-// Verified replacement for the cropped first Northbound timetable set.
+// Verified replacement for the cropped first Northbound timetable set
+// (NEL_OTES_Weekday_03.pdf page 1). Its last row, PGCS, is printed at the top
+// of page 2: 1010 and 1012 run on from PGL to PGCS (6:24:06, 6:28:36), so their
+// destination is PGCS, not PGL (B1).
 export const nelOtesWeekday03CorrectedPage7Services = [
   {
     destinationPoint: 'PGCN',
@@ -173,8 +176,8 @@ export const nelOtesWeekday03CorrectedPage7Services = [
     stationTime: '6:15:18',
   },
   {
-    destinationPoint: 'PGL',
-    destinationTime: '6:21:57',
+    destinationPoint: 'PGCS',
+    destinationTime: '6:24:06',
     direction: 'NB',
     dwell: '0:35',
     notes: ['@ HBFC'],
@@ -207,8 +210,8 @@ export const nelOtesWeekday03CorrectedPage7Services = [
     stationTime: '6:21:16',
   },
   {
-    destinationPoint: 'PGL',
-    destinationTime: '6:26:27',
+    destinationPoint: 'PGCS',
+    destinationTime: '6:28:36',
     direction: 'NB',
     dwell: '0:35',
     notes: ['@ HBF1'],

@@ -1,0 +1,109 @@
+/* A lesson's steps as one table (StepTable.tsx): a row per SOP step, a
+   column per lesson train. Thin rules between rows, no fills but the
+   current step's. */
+
+.step-table-wrap {
+  min-height: 0;
+  overflow: auto;
+}
+
+.step-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.step-table th,
+.step-table td {
+  border-bottom: 1px solid var(--shell-border, rgba(148, 163, 184, 0.2));
+  padding: 6px 8px;
+  vertical-align: middle;
+}
+
+.step-table thead th {
+  width: 56px;
+  color: var(--shell-muted, #9fb3ca);
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.step-table tbody th {
+  font-weight: 400;
+  text-align: left;
+}
+
+.step-table tbody th > span {
+  margin-right: 8px;
+}
+
+.step-table tbody th > small {
+  float: right;
+  color: #9fb3ca;
+}
+
+.step-table b {
+  color: #facc15;
+}
+
+.step-table td {
+  font-weight: 900;
+  text-align: center;
+}
+
+.step-table td.is-done {
+  color: #4ade80;
+}
+
+.step-table td.is-failed {
+  color: #f87171;
+}
+
+.step-table td.is-none {
+  color: var(--shell-muted, #9fb3ca);
+  font-weight: 400;
+}
+
+/* The Trainer Console: the row the trainee is on, as the list's Now step. */
+.step-table-wrap.is-console .step-table tbody th {
+  font-size: 14px;
+}
+
+.step-table-wrap.is-console .step-table tbody th > small.trainer-console-task-tag {
+  border-radius: 999px;
+  padding: 2px 8px;
+  background: rgba(148, 163, 184, 0.12);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.step-table tr.is-next th,
+.step-table tr.is-next td {
+  background: var(--shell-accent-soft, rgba(29, 79, 122, 0.45));
+}
+
+.step-table tr.is-next th > span {
+  font-weight: 700;
+}
+
+.step-table td.is-now .tc-now-label {
+  display: inline;
+}
+
+/* Below the table: the trainer's Review step, as one line of the list. */
+.step-table-wrap + .trainer-console-tasks,
+.step-table-wrap + .report-steps {
+  margin-top: 6px;
+}
+
+@media print {
+  .step-table th,
+  .step-table td {
+    border-bottom: 1px solid #999999 !important;
+    padding: 3px 6px;
+  }
+
+  .step-table tr {
+    break-inside: avoid;
+  }
+}

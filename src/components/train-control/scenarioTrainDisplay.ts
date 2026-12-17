@@ -1,11 +1,12 @@
 import type { TrainState } from '../../types'
+import { getTrainDoorFailureState, isTrainDoorFaultKeepingDoorsOpen } from './trainCommandState'
 
 // Saloon doors and speed for the Train Launch / Train Withdrawal scenario
 // train, as in the client's procedure document. Door faults keep their own
 // state (trainCommandState.ts); timetable trains keep CLOSED/LOCKED.
 
-// Withdrawal step 3: the doors close a short while after Mainline Off Service.
-export const SCENARIO_SALOON_DOORS_CLOSE_DELAY_MS = 3000
+// Withdrawal step 3: the doors close a short while (lesson time) after Mainline Off Service.
+export const SCENARIO_SALOON_DOORS_CLOSE_DELAY_SECONDS = 3
 
 // The train stands at a platform with its saloon doors open (Withdrawal step 1
 // at PGC NB, Launch step 13 at SKG NB). They count as open only while the train
@@ -18,23 +19,23 @@ export function openScenarioTrainSaloonDoors(train: TrainState, segmentId: strin
 }
 
 // Mainline Off Service: open doors close after the short delay.
-export function closeScenarioTrainSaloonDoors(train: TrainState, nowMs: number): TrainState {
+export function closeScenarioTrainSaloonDoors(train: TrainState, lessonSeconds: number): TrainState {
   if (!train.saloonDoorsOpenAt || train.saloonDoorsCloseAt !== undefined) {
     return train
   }
 
-  return { ...train, saloonDoorsCloseAt: nowMs + SCENARIO_SALOON_DOORS_CLOSE_DELAY_MS }
+  return { ...train, saloonDoorsCloseAt: lessonSeconds + SCENARIO_SALOON_DOORS_CLOSE_DELAY_SECONDS }
 }
 
 export function areScenarioTrainSaloonDoorsOpen(
   train: Pick<TrainState, 'isMoving' | 'occupancySegmentId' | 'saloonDoorsCloseAt' | 'saloonDoorsOpenAt'>,
-  nowMs: number,
+  lessonSeconds: number,
 ) {
   return Boolean(
     train.saloonDoorsOpenAt
     && train.occupancySegmentId === train.saloonDoorsOpenAt
     && !train.isMoving
-    && (train.saloonDoorsCloseAt === undefined || nowMs < train.saloonDoorsCloseAt),
+    && (train.saloonDoorsCloseAt === undefined || lessonSeconds < train.saloonDoorsCloseAt),
   )
 }
 
@@ -42,9 +43,21 @@ export function areScenarioTrainSaloonDoorsOpen(
 // its clock running until then.
 export function areScenarioTrainSaloonDoorsClosing(
   train: Pick<TrainState, 'isMoving' | 'occupancySegmentId' | 'saloonDoorsCloseAt' | 'saloonDoorsOpenAt'>,
-  nowMs: number,
+  lessonSeconds: number,
 ) {
-  return train.saloonDoorsCloseAt !== undefined && areScenarioTrainSaloonDoorsOpen(train, nowMs)
+  return train.saloonDoorsCloseAt !== undefined && areScenarioTrainSaloonDoorsOpen(train, lessonSeconds)
+}
+
+// A stopped train with its doors open, from its scenario doors or a door fault
+// they cannot close from: the platform door bar shows them open.
+export function areTrainDoorsStandingOpen(
+  train: Pick<TrainState, 'doorFailureState' | 'isMoving' | 'occupancySegmentId' | 'saloonDoorsCloseAt' | 'saloonDoorsOpenAt'>,
+  lessonSeconds: number,
+) {
+  return !train.isMoving && (
+    areScenarioTrainSaloonDoorsOpen(train, lessonSeconds)
+    || isTrainDoorFaultKeepingDoorsOpen(getTrainDoorFailureState(train))
+  )
 }
 
 export const SCENARIO_SALOON_DOORS_OPEN_STATUS = 'NOT CLOSED/LOCKED'

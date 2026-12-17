@@ -18,34 +18,6 @@
   --ink: #f8fafc;
   --muted: #cbd5e1;
   --line: rgba(255, 255, 255, 0.26);
-  --shadow: 0 30px 80px rgba(0, 0, 0, 0.34);
-}
-
-.field {
-  display: grid;
-  gap: 0.45rem;
-  margin-top: 1.2rem;
-}
-
-.field span {
-  color: #374151;
-  font-size: 0.86rem;
-  font-weight: 700;
-}
-
-.field input {
-  width: 100%;
-  border: 1px solid #d8dee8;
-  border-radius: 8px;
-  padding: 0.82rem 0.9rem;
-  color: #111827;
-  background: #ffffff;
-  outline: none;
-}
-
-.field input:focus {
-  border-color: var(--sbs-purple);
-  box-shadow: 0 0 0 4px rgba(92, 36, 131, 0.14);
 }
 
 .timeline {
@@ -265,12 +237,11 @@
   padding: 0 0.85rem;
   color: #111827;
   background: rgba(255, 255, 255, 0.95);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
   cursor: pointer;
   font: inherit;
   font-weight: 750;
   text-align: left;
-  transition: border-color 0.2s, box-shadow 0.2s, background 0.2s;
+  transition: border-color 0.2s, background 0.2s;
 }
 
 .select-field-trigger:hover,
@@ -278,7 +249,6 @@
   border-color: rgba(59, 130, 246, 0.75);
   outline: none;
   background: #ffffff;
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.16);
 }
 
 .select-field-trigger span:first-child {
@@ -305,9 +275,6 @@
   border-radius: 12px;
   padding: 0.25rem;
   background: rgba(255, 255, 255, 0.98);
-  box-shadow: 0 14px 30px rgba(15, 23, 42, 0.18);
-  backdrop-filter: blur(14px) saturate(140%);
-  -webkit-backdrop-filter: blur(14px) saturate(140%);
 }
 
 .select-field-menu button {
@@ -385,7 +352,7 @@
 }
 
 .occ-workspace--scada-first .occ-monitor-frame:has(.line-map-dom-root) .occ-monitor-scale {
-  width: 1275px !important;
+  width: 100% !important;
   height: 1019px !important;
   aspect-ratio: auto;
 }
@@ -601,19 +568,12 @@
   min-height: 100vh;
   padding: 1rem;
   color: #f8fafc;
-  background:
-    radial-gradient(circle at 10% 8%, rgba(238, 49, 36, 0.12), transparent 28%),
-    radial-gradient(circle at 88% 0%, rgba(92, 36, 131, 0.16), transparent 32%),
-    linear-gradient(120deg, rgba(7, 17, 31, 0.95), rgba(9, 20, 34, 0.97)),
-    var(--occ-bg, none),
-    var(--control-bg);
+  background: var(--control-bg);
 }
 
 .report-card {
   border: 1px solid var(--control-line);
   border-radius: 12px;
-  background: linear-gradient(180deg, rgba(19, 34, 56, 0.96), rgba(13, 26, 44, 0.96));
-  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.34);
 }
 
 /* Saving the report is the page's main action. */
@@ -637,14 +597,6 @@
   text-align: center;
 }
 
-.report-result.pass {
-  background: linear-gradient(135deg, rgba(0, 200, 0, 0.34), rgba(0, 90, 0, 0.46));
-}
-
-.report-result.review {
-  background: linear-gradient(135deg, rgba(255, 204, 0, 0.36), rgba(235, 110, 31, 0.36));
-}
-
 .report-result span,
 .report-result small {
   display: block;
@@ -662,79 +614,6 @@
 .report-result small {
   color: #e5e7eb;
   font-size: 0.72rem;
-}
-
-.report-notes {
-  grid-column: 1 / -1;
-}
-
-.report-event {
-  display: grid;
-  align-items: center;
-  gap: 0.75rem;
-  border: 1px solid var(--control-line);
-  border-radius: 10px;
-  padding: 0.75rem;
-  background: rgba(8, 18, 32, 0.78);
-}
-
-.report-event + .report-event {
-  margin-top: 0.55rem;
-}
-
-.report-event {
-  grid-template-columns: 94px 165px 1fr;
-}
-
-.report-event.is-rejected {
-  border-color: rgba(255, 74, 74, 0.65);
-  background: rgba(120, 20, 36, 0.45);
-}
-
-.report-event span,
-.report-event small {
-  color: #cbd5e1;
-  font-size: 0.72rem;
-  font-style: normal;
-  font-weight: 500;
-  text-transform: none;
-}
-
-.report-event p {
-  margin: 0;
-  color: #ffffff;
-  font-size: 0.9rem;
-  font-weight: 500;
-}
-
-.report-notes textarea {
-  width: 100%;
-  min-height: 140px;
-  resize: vertical;
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  border-radius: 10px;
-  padding: 0.85rem;
-  color: #111827;
-  background: rgba(255, 255, 255, 0.94);
-  font: inherit;
-  font-weight: 650;
-}
-
-.report-signoff {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-top: 0.75rem;
-  border-top: 1px solid var(--control-line);
-  padding-top: 0.75rem;
-}
-
-.report-signoff span {
-  color: #cbd5e1;
-  font-size: 0.8rem;
-  font-weight: 900;
-  text-transform: uppercase;
 }
 
 @media (max-width: 1500px) {
@@ -769,42 +648,45 @@
   }
 }
 
-@media (max-width: 980px) {
-  .report-signoff {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .report-event {
-    grid-template-columns: 1fr;
-  }
-}
-
-@media print {
-  .report-shell {
-    min-height: auto;
-    color: #000000;
-    background: #ffffff;
-  }
-
-  .report-card {
-    border-color: #999999;
-    color: #000000;
-    background: #ffffff;
-    box-shadow: none;
-  }
-
-  .report-copy,
-.report-event span,
-.report-event small {
-    color: #000000;
-  }
-}
-
 .occ-monitor-canvas {
   position: relative;
   width: 100%;
   height: 100%;
+}
+
+/* One layer per Monitor 02 window (OCC-07): z-index set by stacking order. */
+.monitor-window-frame {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  outline: none;
+}
+
+.monitor-window-frame > * {
+  pointer-events: auto;
+}
+
+/* Matches .line-map-coordinate-surface, so map windows keep their place and scale. */
+.monitor-window-frame--scaled {
+  right: auto;
+  bottom: auto;
+  width: var(--line-map-view-width, 1275px);
+  height: 1019px;
+  overflow: hidden;
+  color: #000000;
+  font-family: Arial, Helvetica, sans-serif;
+  transform: scale(var(--line-map-scale, 1));
+  transform-origin: left top;
+}
+
+/* A command's answer is two lines: what was sent, then the result. */
+.line-map-popup-status output,
+.arrival-time-dialog__fieldset--status output {
+  white-space: pre-line;
+}
+
+.arrival-time-dialog__radio.is-disabled span {
+  color: #808080;
 }
 
 .train-inspector-window,
@@ -2524,11 +2406,12 @@
   user-select: none;
 }
 
+/* As wide as the window: it fills the browser width at the same scale. */
 .line-map-coordinate-surface {
   position: absolute;
   left: 0;
   top: 0;
-  width: 1275px;
+  width: var(--line-map-view-width, 1275px);
   height: 1019px;
   overflow: hidden;
   transform: scale(var(--line-map-scale, 1));
@@ -2539,7 +2422,7 @@
   position: absolute;
   left: 0;
   top: 180px;
-  width: 1275px;
+  width: 100%;
   height: 747px;
   overflow: hidden;
   background: #405e75;
@@ -2784,7 +2667,8 @@
   padding: 3px 5px;
 }
 
-.line-map-popup-side button:disabled {
+.line-map-popup-side button:disabled,
+.line-map-popup-actions button:disabled {
   color: #777777;
   cursor: default;
 }
@@ -3343,7 +3227,8 @@
   padding-left: 1px;
 }
 
-.sig-route-actions button:disabled {
+.sig-route-actions button:disabled,
+.sig-route-footer button:disabled {
   color: #808080;
   cursor: default;
   text-shadow: 1px 1px 0 #ffffff;
@@ -3679,8 +3564,43 @@
   background: #c0c0c0;
 }
 
+/* What the last action did (OCC-14): up to two lines in the free space
+   between Unselect alarms and Sort column. */
 .scada-dom-root--alarms .alarm-dom-status {
-  display: none;
+  top: 61px;
+  left: 762px;
+  display: -webkit-box;
+  width: 236px;
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 13px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* Rows from the reference display, not this exercise (OCC-14). */
+.alarm-dom-row--data.is-reference > span,
+.line-map-alarm-row.is-reference > span {
+  font-style: italic;
+}
+
+/* SCADA controls kept on the layout but not built: greyed, as Windows shows disabled. */
+.scada-dom-button:disabled {
+  color: #808080;
+  text-shadow: 1px 1px 0 #fff;
+  cursor: default;
+}
+
+/* Monitor 03 sets its footer text black with !important. */
+.scada-dom-root--timetable .scada-dom-footer--compact > .scada-dom-button:disabled {
+  color: #808080 !important;
+}
+
+/* Archives and Events: kept on the layout, not built (OCC-14). */
+.alarm-dom-tabs button:disabled {
+  color: #808080;
+  cursor: default;
 }
 
 .alarm-dom-empty {
@@ -5020,7 +4940,8 @@
   left: 0;
   top: 0;
   width: 100%;
-  height: 507px;
+  /* Round the filters, table and trip buttons (the table runs to the top since 17 Dec). */
+  height: 873px;
   box-sizing: border-box;
   border: 1px solid #808080;
   border-top-color: #ffffff;
@@ -5261,7 +5182,7 @@
   position: absolute;
   left: 0;
   top: 0;
-  width: 1275px;
+  width: 100%;
   height: 180px;
   background: #d4d0c8;
   border: 0;
@@ -5573,6 +5494,31 @@
   font-size: 12px;
   text-align: left;
   text-decoration: none;
+}
+
+/* The browser blocked the Alarms window (OCC-08): said over the summary. */
+.line-map-alarm-blocked {
+  position: absolute;
+  right: 20px;
+  bottom: 2px;
+  left: 160px;
+  z-index: 3;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0;
+  border: 1px solid #000;
+  padding: 2px 4px;
+  background: #ffff80;
+  color: #000;
+  font: 12px Arial, sans-serif;
+}
+
+.line-map-alarm-blocked button {
+  min-width: 18px;
+  padding: 0 4px;
+  font: inherit;
 }
 
 .line-map-alarm-display img {
@@ -6375,12 +6321,16 @@
   cursor: pointer;
 }
 
+/* A signal drawn above its track: the stem (7 px) and the whole lamp
+   (14-24 px), with 4 px to spare on the right, take the right-click (R15).
+   It starts 1 px before the stem, no further left: signals 20 px apart
+   (S519/S523, S611/S615) would otherwise cover the lamp on their left. */
 .line-map-signal-hitbox {
   position: absolute;
   z-index: 4;
-  left: 2px;
+  left: 6px;
   top: -29px;
-  width: 18px;
+  width: 22px;
   height: 32px;
   pointer-events: auto;
   cursor: pointer;
@@ -6961,16 +6911,17 @@
   box-sizing: border-box;
 }
 
-/* Monitor 03: keep the reference-style blue chart band above the timetable. */
+/* Monitor 03: the timetable from the top of the window down to the footer
+   (no regulation graph, Haziq 17 Dec). */
 
 .scada-dom-root--timetable .timetable-dom-title-strip {
-  top: 366px;
+  top: 0;
   height: 20px;
 }
 
 .scada-dom-root--timetable .timetable-dom-panel {
-  top: 398px;
-  height: 507px;
+  top: 32px;
+  height: 934px;
   border: 1px solid #fff;
   background: #c0c0c0;
   background-image: none;
@@ -6982,34 +6933,16 @@
 }
 
 .scada-dom-root--timetable .timetable-dom-table {
-  height: 286px;
+  height: 652px;
 }
 
 .scada-dom-root--timetable .timetable-dom-custom-scrollbar {
   top: 148px;
-  height: 286px;
+  height: 652px;
 }
 
 .scada-dom-root--timetable .timetable-dom-custom-scrollbar::before {
-  height: 252px;
-}
-
-.scada-dom-root--timetable .timetable-dom-actions {
-  top: 440px;
-  gap: 10px;
-}
-
-.scada-dom-root--timetable .timetable-dom-help,
-.scada-dom-root--timetable .timetable-dom-print,
-.scada-dom-root--timetable .timetable-dom-close {
-  top: 492px;
-}
-
-/* Monitor 03: empty dark-blue upper half; only the timetable occupies the lower half. */
-
-.scada-dom-root--timetable,
-.scada-dom-root--timetable .scada-dom-surface {
-  background: #426278 !important;
+  height: 618px;
 }
 
 /* Monitor 03 uses the full monitor composition; do not apply the legacy 50% preview scale. */
@@ -7054,6 +6987,21 @@
   margin: 0;
 }
 
+/* The Line Map window fills the browser width at the same scale, so more of
+   the line shows at once (Haziq, 17 Dec 2026). Alarms and Timetable keep
+   their fixed window. */
+.occ-workspace--scada-first.occ-workspace--scada-fit .occ-monitor-frame:has(.line-map-dom-root) {
+  width: 100% !important;
+}
+
+.occ-workspace--scada-first.occ-workspace--scada-fit .occ-monitor-frame:has(.line-map-dom-root) .win98-window {
+  width: calc(100% / var(--scada-window-scale, 1)) !important;
+}
+
+.line-map-dom-root .scada-dom-footer {
+  width: 100%;
+}
+
 /* SCADA line-identification buttons use the reference workstation colour coding. */
 .scada-dom-footer .scada-dom-footer-mode-button--yellow {
   background: #fff58c !important;
@@ -7069,20 +7017,19 @@
   background: #808080 !important;
 }
 
-/* The reference has one continuous grey lower section, flush to the chart edges. */
+/* One continuous grey section down to the footer. */
 .scada-dom-root--timetable,
 .scada-dom-root--timetable .scada-dom-surface {
   background: linear-gradient(
     to bottom,
-    #426278 0 366px,
-    #c0c0c0 366px 966px,
+    #c0c0c0 0 966px,
     #b0c4de 966px 1019px
   ) !important;
 }
 
 .scada-dom-root--timetable .timetable-dom-title-strip {
   left: 0;
-  top: 366px;
+  top: 0;
   width: 1275px;
   border-top: 1px solid #f8f8f8;
   border-bottom: 1px solid #808080;
@@ -7093,9 +7040,9 @@
 
 .scada-dom-root--timetable .timetable-dom-panel {
   left: 4px;
-  top: 398px;
+  top: 32px;
   width: 1259px;
-  height: 568px;
+  height: 934px;
   border: 1px solid;
   border-color: #ffffff #808080 #808080 #ffffff;
   background: #c0c0c0;
@@ -7104,7 +7051,7 @@
 
 .scada-dom-root--timetable .timetable-dom-actions {
   left: 539px;
-  top: 448px;
+  top: 814px;
   height: 49px;
   gap: 10px;
 }
@@ -7117,7 +7064,7 @@
 .scada-dom-root--timetable .timetable-dom-help,
 .scada-dom-root--timetable .timetable-dom-print,
 .scada-dom-root--timetable .timetable-dom-close {
-  top: 519px;
+  top: 885px;
   width: 80px;
   height: 30px;
 }
@@ -7149,7 +7096,7 @@
 }
 
 .report-result.idle strong {
-  color: #64748b;
+  color: #94a3b8;
 }
 
 .report-hero-action {
@@ -7158,62 +7105,21 @@
   border-radius: 8px;
   padding: 0.65rem 0.95rem;
   color: #ffffff;
-  background: linear-gradient(180deg, var(--control-action-hover), var(--control-action));
+  background: var(--control-action);
   cursor: pointer;
   font: inherit;
   font-weight: 850;
 }
 
-/* GWS train regulation graph above the Traffic current time table. */
-.timetable-regulation-graph {
+/* The answer to a trip button, left of the buttons (OCC-15). */
+.scada-dom-root--timetable .timetable-dom-status {
   position: absolute;
-  top: 0;
-  font-family: Arial, Helvetica, sans-serif;
-}
-
-.timetable-regulation-graph .regulation-axis-label {
-  fill: #ffffff;
-  font-size: 9px;
+  left: 14px;
+  top: 828px;
+  width: 470px;
+  color: #000000;
+  font-size: 12px;
   font-weight: 700;
-}
-
-.timetable-regulation-graph .regulation-axis,
-.timetable-regulation-graph .regulation-limit {
-  stroke: #ffffff;
-  stroke-width: 1;
-}
-
-.timetable-regulation-graph .regulation-train,
-.timetable-regulation-graph .regulation-deviation {
-  fill: #ffffff;
-  font-size: 10px;
-  text-anchor: middle;
-}
-
-.timetable-regulation-graph .regulation-zero {
-  stroke: #ffff00;
-  stroke-width: 2;
-}
-
-.timetable-regulation-graph .regulation-bar.is-late {
-  fill: #00e000;
-}
-
-.timetable-regulation-graph .regulation-bar.is-early {
-  fill: #ffff00;
-}
-
-.timetable-regulation-graph .regulation-direction {
-  fill: #ffffff;
-  font-size: 10px;
-  font-weight: 700;
-  text-anchor: end;
-}
-
-.timetable-regulation-graph .regulation-direction-arrow {
-  fill: none;
-  stroke: #ffffff;
-  stroke-width: 2;
 }
 
 /* Login: single card, compact mode switch, trainer links in one row. */
@@ -7528,7 +7434,6 @@
 .trainer-console-scenario-list button.is-selected {
   border-color: var(--control-button-active);
   background: rgba(238, 91, 42, 0.12);
-  box-shadow: inset 3px 0 0 var(--control-button-active);
 }
 
 .trainer-console-scenario-list small {
@@ -7648,7 +7553,6 @@
 
 .trainer-console-tasks li.is-next {
   background: rgba(29, 79, 122, 0.45);
-  box-shadow: inset 3px 0 0 #60a5fa;
 }
 
 .trainer-console-tasks li.is-next > i {
@@ -7725,7 +7629,7 @@
 
 .trainer-console-feed time {
   white-space: nowrap;
-  color: #64748b;
+  color: #94a3b8;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -7749,7 +7653,7 @@
   gap: 4px;
   place-content: center;
   min-height: 160px;
-  color: #64748b;
+  color: #94a3b8;
   text-align: center;
 }
 
@@ -7773,160 +7677,17 @@
   }
 }
 
-/* Start page and trainee page: one session, two roles. */
-.start-shell,
-.trainee-shell {
-  min-height: 100vh;
-  display: grid;
-  place-items: center;
-  padding: 24px 16px;
-  box-sizing: border-box;
-  color: var(--ink);
-  background:
-    radial-gradient(circle at 15% 10%, rgba(238, 49, 36, 0.12), transparent 30%),
-    radial-gradient(circle at 85% 5%, rgba(92, 36, 131, 0.16), transparent 32%),
-    linear-gradient(120deg, rgba(7, 17, 31, 0.95), rgba(9, 20, 34, 0.97)),
-    var(--occ-bg, none) center / cover no-repeat fixed,
-    var(--control-bg);
-}
-
-.start-card,
+/* The trainee's session page (TraineeScreen.tsx), in the app shell. */
 .trainee-card {
-  width: min(760px, 100%);
+  width: min(480px, 100%);
   display: grid;
-  gap: 24px;
-  border: 1px solid var(--control-line);
-  border-radius: 16px;
-  padding: 32px;
+  gap: 20px;
   box-sizing: border-box;
-  background: rgba(13, 26, 44, 0.94);
-  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.4);
 }
 
-.trainee-card {
-  width: min(520px, 100%);
-}
-
-.start-card button,
 .trainee-card button {
   font: inherit;
   cursor: pointer;
-}
-
-.start-brand {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.start-brand img {
-  height: 40px;
-  border-radius: 8px;
-  padding: 6px 10px;
-  background: #ffffff;
-}
-
-.start-brand p {
-  margin: 0;
-  color: #9fb3ca;
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.start-brand h1 {
-  margin: 2px 0 0;
-  font-size: 26px;
-  line-height: 1.15;
-}
-
-.start-question {
-  margin: 0;
-  color: #cbd5e1;
-  font-size: 16px;
-  font-weight: 700;
-}
-
-.start-roles {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-}
-
-.start-role {
-  display: grid;
-  align-content: start;
-  gap: 8px;
-  min-height: 180px;
-  border: 1px solid var(--control-line-strong);
-  border-radius: 12px;
-  padding: 20px;
-  color: var(--ink);
-  text-align: left;
-  background: rgba(8, 18, 32, 0.7);
-  transition: border-color 0.15s ease, transform 0.15s ease;
-}
-
-.start-role:hover,
-.start-role:focus-visible {
-  border-color: var(--control-button-active);
-  transform: translateY(-2px);
-}
-
-.start-role strong {
-  font-size: 20px;
-}
-
-.start-role span:last-child {
-  color: #94a3b8;
-  font-size: 14px;
-  line-height: 1.5;
-}
-
-.start-role-tag {
-  justify-self: start;
-  border-radius: 999px;
-  padding: 3px 10px;
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.start-role.is-trainer .start-role-tag {
-  color: #ffffff;
-  background: var(--control-button-active);
-}
-
-.start-role.is-trainee .start-role-tag {
-  color: #ffffff;
-  background: var(--control-action-hover);
-}
-
-.start-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  border-top: 1px solid var(--control-line);
-  padding-top: 16px;
-  color: #64748b;
-  font-size: 13px;
-}
-
-.start-footer button {
-  border: 0;
-  padding: 0;
-  color: #60a5fa;
-  background: none;
-  font-size: 13px;
-  font-weight: 800;
-}
-
-.start-footer button:hover {
-  text-decoration: underline;
 }
 
 .trainee-join {
@@ -7990,10 +7751,9 @@
 .trainee-status {
   display: grid;
   gap: 6px;
-  border-left: 4px solid #64748b;
+  border: 1px solid rgba(148, 163, 184, 0.3);
   border-radius: 8px;
   padding: 16px;
-  background: rgba(8, 18, 32, 0.7);
 }
 
 .trainee-status strong {
@@ -8003,18 +7763,6 @@
 .trainee-status span {
   color: #cbd5e1;
   line-height: 1.5;
-}
-
-.trainee-status.is-running {
-  border-left-color: #4ade80;
-}
-
-.trainee-status.is-paused {
-  border-left-color: #facc15;
-}
-
-.trainee-status.is-complete {
-  border-left-color: var(--control-action-hover);
 }
 
 .trainee-facts {
@@ -8057,7 +7805,7 @@
   border: 1px solid var(--control-line);
   border-radius: 999px;
   padding: 4px 12px;
-  color: #64748b;
+  color: #94a3b8;
   font-size: 13px;
   font-weight: 800;
 }
@@ -8073,6 +7821,16 @@
 
 .trainee-monitors li.is-online::before {
   content: '\25CF  ';
+}
+
+/* Open but its last heartbeat is late (OCC-08). */
+.trainee-monitors li.is-reconnecting {
+  border-color: rgba(251, 191, 36, 0.5);
+  color: #fbbf24;
+}
+
+.trainee-monitors li.is-reconnecting::before {
+  content: '\25D0  ';
 }
 
 .trainee-leave {
@@ -8110,18 +7868,8 @@
 }
 
 @media (max-width: 640px) {
-  .start-card,
-  .trainee-card {
-    padding: 20px;
-  }
-
-  .start-roles,
   .trainee-facts {
     grid-template-columns: 1fr;
-  }
-
-  .start-role {
-    min-height: 0;
   }
 }
 
@@ -8150,13 +7898,7 @@
   font: inherit;
 }
 
-/* Sign-in, first-time setup and the admin People page. */
-.sign-in-note {
-  margin: 0;
-  color: #cbd5e1;
-  font-size: 14px;
-}
-
+/* The trainee's join form and the admin People page. */
 .trainee-join select {
   border: 1px solid var(--control-line-strong);
   border-radius: 8px;
@@ -8182,38 +7924,25 @@
 .people-table th,
 .people-table td {
   border-bottom: 1px solid var(--control-line);
-  padding: 8px 6px;
+  padding: 10px 8px;
   text-align: left;
+}
+
+.people-table tbody tr:last-child td {
+  border-bottom: 0;
 }
 
 .people-table th {
   color: #9fb3ca;
   font-size: 12px;
-  text-transform: uppercase;
 }
 
 .people-table tr.is-disabled td {
-  color: #64748b;
+  color: #9fb3ca;
 }
 
-.people-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  justify-content: flex-end;
-}
-
-.people-actions button {
-  border: 1px solid var(--control-line-strong);
-  border-radius: 6px;
-  padding: 4px 8px;
-  color: var(--ink);
-  background: rgba(8, 18, 32, 0.8);
-  font-size: 12px;
-}
-
-.people-actions button:hover {
-  border-color: #60a5fa;
+.people-table td.people-actions {
+  text-align: right;
 }
 
 /* Trainer Console: one column per exercise (phase 5). */
@@ -8276,61 +8005,6 @@
 .history-detail h3 {
   margin: 8px 0 0;
   font-size: 14px;
-}
-
-.history-notes {
-  display: grid;
-  gap: 4px;
-  margin: 0;
-  border-left: 3px solid var(--control-action-hover);
-  padding: 6px 12px;
-  color: #d8ecff;
-}
-
-.history-actions tr.is-refused td {
-  color: #fca5a5;
-}
-
-/* Run history and progress print as plain records (Print / PDF). */
-@media print {
-  body:has(.history-page),
-  body:has(.history-page) #root {
-    background: #ffffff;
-  }
-
-  .history-page {
-    min-height: auto;
-    padding: 0;
-    background: #ffffff;
-  }
-
-  /* A record on paper: black on white throughout. */
-  .history-page,
-  .history-page * {
-    color: #000000 !important;
-  }
-
-  .history-page small,
-  .history-page .trainer-console-figures dt,
-  .history-page .trainer-console-figures em,
-  .history-page .people-table th {
-    color: #444444 !important;
-  }
-
-  .history-page .trainer-console-panel,
-.history-page .trainer-console-status,
-.history-page .trainer-console-tasks li {
-    border-color: #999999;
-    background: #ffffff;
-    box-shadow: none;
-  }
-
-  /* History prints the chosen run only. */
-
-  .history-page .trainer-console-tasks li,
-  .history-page .history-actions tr {
-    break-inside: avoid;
-  }
 }
 
 /* Trainer Console before its exercises load, or while the server is unreachable. */
@@ -8419,7 +8093,6 @@
   border-radius: 8px;
   color: #fef3c7;
   background: rgba(17, 24, 39, 0.94);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
   font: 13px/1.35 system-ui, 'Segoe UI', sans-serif;
 }
 
@@ -8657,7 +8330,6 @@
 
 .tc-tab.is-active {
   border-color: #60a5fa;
-  box-shadow: inset 0 -3px 0 #60a5fa;
 }
 
 .tc-tab-flag {
@@ -8850,19 +8522,13 @@
   font-size: 2.4rem;
 }
 
-.report-scorecard-text h2,
 .report-scorecard h2 {
   margin: 0;
   font-size: 1.5rem;
   line-height: 1.2;
 }
 
-.report-scorecard-text .report-copy {
-  margin-top: 0.35rem;
-}
-
-.report-discuss h3,
-.report-notes h3 {
+.report-discuss h3 {
   margin: 0 0 0.6rem;
   font-size: 1rem;
 }
@@ -8875,22 +8541,34 @@
   list-style: none;
 }
 
+/* What to discuss: a dot of the point's colour (missed, late, note). */
 .report-discuss li {
-  border-left: 3px solid #64748b;
-  padding: 4px 10px;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
   color: #e2e8f0;
 }
 
-.report-discuss li.is-bad {
-  border-left-color: #f87171;
+.report-discuss li::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #9fb3ca;
+  transform: translateY(-1px);
 }
 
-.report-discuss li.is-warn {
-  border-left-color: #facc15;
+.report-discuss li.is-bad::before {
+  background: #f87171;
 }
 
-.report-discuss li.is-info {
-  border-left-color: #60a5fa;
+.report-discuss li.is-warn::before {
+  background: #facc15;
+}
+
+.report-discuss li.is-info::before {
+  background: #60a5fa;
 }
 
 .report-fold summary {
@@ -8942,66 +8620,9 @@
   margin-top: 0.75rem;
 }
 
-.report-notes-actions .is-primary {
-  border: 1px solid rgba(99, 179, 237, 0.65);
-  border-radius: 8px;
-  padding: 0.6rem 1rem;
-  color: #ffffff;
-  background: var(--control-action);
-  font: inherit;
-  font-weight: 800;
-}
 
-.report-notes-actions .report-signoff {
-  margin: 0 0 0 auto;
-  border: 0;
-  padding: 0;
-  color: #9fb3ca;
-}
 
 /* History run, as a scorecard like the report (HistoryScreen.tsx). */
-.history-scorecard {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 1rem;
-}
-
-.history-scorecard .report-result {
-  min-width: 130px;
-  padding: 0.6rem 0.9rem;
-}
-
-.history-scorecard .report-result strong {
-  font-size: 2rem;
-}
-
-.history-scorecard h2 {
-  margin: 0;
-  color: #f8fafc;
-  font-size: 1.3rem;
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-.history-summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  margin: 4px 0 0;
-  color: #cbd5e1;
-}
-
-.history-summary button {
-  border: 0;
-  padding: 0;
-  color: #93c5fd;
-  background: none;
-  font: inherit;
-  font-weight: 800;
-  text-decoration: underline;
-  cursor: pointer;
-}
 
 .history-detail .report-discuss h3 {
   margin: 0.25rem 0 0.5rem;
@@ -9022,8 +8643,7 @@
   border-radius: 10px;
   padding: 8px 10px 8px 16px;
   color: #e2e8f0;
-  background: rgba(15, 23, 42, 0.96);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  background: #0d1a2c;
   font: 600 14px/1.3 system-ui, 'Segoe UI', sans-serif;
 }
 
@@ -9040,11 +8660,7 @@
 
 /* Progress: the trainee and their totals on one bar (ProgressScreen.tsx). */
 
-/* People (PeopleScreen.tsx): accounts, a one-row add form, backups on one line. */
-.people-page .trainer-console-panel {
-  flex: none;
-}
-
+/* People (PeopleScreen.tsx). */
 .people-off {
   color: #f87171;
 }
@@ -9055,20 +8671,31 @@
 
 /* ===== App shell and dark theme for the trainer pages (AppShell.tsx) =====
    One look for Console, History, Progress, People and Report: a sidebar,
-   plain dark-grey surfaces, sentence-case labels, one accent colour. The
-   rules below are scoped to .app-shell, so the SCADA monitors are untouched. */
+   sentence-case labels, one accent colour. The rules below are scoped to
+   .app-shell, so the SCADA monitors are untouched.
+   Three surface colours, no shadows (R17): the page (#07111f), which
+   sections sit on with a 1px border; an overlay over the page (#0d1a2c:
+   side panel, dialog, dropdown, toast); a control (#132238: buttons). */
 .app-shell {
   --shell-bg: #07111f;
-  --shell-sidebar: #0a1626;
-  --shell-surface: #0d1a2c;
+  --shell-sidebar: #07111f;
+  --shell-surface: transparent;
+  --shell-overlay: #0d1a2c;
   --shell-raised: #132238;
   --shell-border: rgba(148, 163, 184, 0.18);
   --shell-border-strong: rgba(148, 163, 184, 0.3);
   --shell-text: #e8eaed;
   --shell-muted: #9fb3ca;
-  --shell-faint: #64748b;
+  --shell-faint: #94a3b8;
   --shell-accent: #3b82f6;
   --shell-accent-soft: rgba(59, 130, 246, 0.16);
+  /* Behind white text: 5.2:1 (the lighter accent is 3.7:1). */
+  --shell-accent-fill: #2563eb;
+  --shell-accent-fill-hover: #1d4ed8;
+  /* Field edges: 3:1 or more on every dark surface. */
+  --shell-field-border: #6b7c96;
+  /* Focus ring: 6:1 or more on every dark surface. */
+  --shell-focus: #60a5fa;
 
   min-height: 100vh;
   display: grid;
@@ -9135,35 +8762,22 @@
 .app-shell-sidebar nav button.is-active {
   color: #ffffff;
   background: var(--shell-accent-soft);
-  box-shadow: inset 2px 0 0 var(--shell-accent);
 }
 
+/* Who is signed in, then their own password and Sign out. */
 .app-shell-user {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: 4px 10px;
+  justify-items: start;
+  gap: 6px;
   margin-top: auto;
   border-top: 1px solid var(--shell-border);
   padding: 14px 8px 0;
 }
 
-.app-shell-avatar {
-  grid-row: span 2;
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  color: #bfdbfe;
-  background: var(--shell-accent-soft);
-  font-size: 12px;
-  font-weight: 600;
-}
-
 .app-shell-user-name {
+  max-width: 100%;
   overflow: hidden;
-  font-weight: 500;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -9175,12 +8789,19 @@
   color: var(--shell-muted);
   background: none;
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   cursor: pointer;
 }
 
 .app-shell-user button:hover {
   color: var(--shell-text);
+  text-decoration: underline;
+}
+
+.app-shell-build {
+  margin-top: 4px;
+  color: var(--shell-muted);
+  font-size: 11px;
 }
 
 .app-shell-main {
@@ -9227,26 +8848,9 @@
 .app-shell .tc-exercise-bar,
 .app-shell .report-card,
 .app-shell .app-shell-main .tc-tab {
-  border: 1px solid var(--shell-border);
+  border: 1px solid var(--shell-border-strong);
   border-radius: 12px;
   background: var(--shell-surface);
-  box-shadow: none;
-}
-
-.app-shell .trainer-console-status {
-  border-left: 3px solid var(--shell-faint);
-}
-
-.app-shell .trainer-console-status.is-running {
-  border-left-color: #22c55e;
-}
-
-.app-shell .trainer-console-status.is-paused {
-  border-left-color: #f59e0b;
-}
-
-.app-shell .trainer-console-status.is-complete {
-  border-left-color: var(--shell-accent);
 }
 
 /* Labels in sentence case, not shouting. */
@@ -9287,7 +8891,6 @@
   background: var(--shell-raised);
   font-family: inherit;
   font-weight: 500;
-  box-shadow: none;
 }
 
 .app-shell .app-shell-main button:hover:not(:disabled) {
@@ -9300,13 +8903,13 @@
 .app-shell .app-shell-main button[type="submit"] {
   border-color: transparent;
   color: #ffffff;
-  background: var(--shell-accent);
+  background: var(--shell-accent-fill);
 }
 
 .app-shell .app-shell-main button.is-primary:hover:not(:disabled),
 .app-shell .app-shell-main .trainer-console-load:hover:not(:disabled),
 .app-shell .app-shell-main button[type="submit"]:hover {
-  background: #2563eb;
+  background: var(--shell-accent-fill-hover);
 }
 
 .app-shell .app-shell-main button.is-quiet,
@@ -9316,8 +8919,7 @@
   background: transparent;
 }
 
-.app-shell .app-shell-main .trainer-exercise-trainee-actions button,
-.app-shell .app-shell-main .history-summary button {
+.app-shell .app-shell-main .trainer-exercise-trainee-actions button {
   border: 0;
   padding: 0;
   color: #93c5fd;
@@ -9325,8 +8927,7 @@
   text-decoration: none;
 }
 
-.app-shell .app-shell-main .trainer-exercise-trainee-actions button:hover,
-.app-shell .app-shell-main .history-summary button:hover {
+.app-shell .app-shell-main .trainer-exercise-trainee-actions button:hover {
   text-decoration: underline;
   background: none;
 }
@@ -9340,11 +8941,10 @@
 .app-shell .app-shell-main .trainer-console-input,
 .app-shell .app-shell-main select,
 .app-shell .app-shell-main textarea {
-  border: 1px solid var(--shell-border-strong);
+  border: 1px solid var(--shell-field-border);
   border-radius: 8px;
   color: var(--shell-text);
-  background: #081321;
-  box-shadow: none;
+  background: transparent;
   font-family: inherit;
   font-weight: 400;
 }
@@ -9354,9 +8954,9 @@
 }
 
 .app-shell .app-shell-main .select-field-menu {
-  border: 1px solid var(--shell-border-strong);
+  border: 1px solid var(--shell-field-border);
   color: var(--shell-text);
-  background: var(--shell-raised);
+  background: var(--shell-overlay);
 }
 
 .app-shell .app-shell-main .select-field-menu button {
@@ -9377,20 +8977,19 @@
 
 .app-shell .trainer-console-tasks li,
 .app-shell .trainer-console-scenario-list button {
-  border: 1px solid transparent;
+  border: 1px solid var(--shell-border);
   border-radius: 8px;
-  background: var(--shell-raised);
+  background: transparent;
 }
 
 .app-shell .trainer-console-scenario-list button.is-selected {
   border-color: var(--shell-accent);
   background: var(--shell-accent-soft);
-  box-shadow: none;
 }
 
 .app-shell .trainer-console-tasks li.is-next {
+  border-color: var(--shell-accent);
   background: var(--shell-accent-soft);
-  box-shadow: inset 3px 0 0 var(--shell-accent);
 }
 
 .app-shell .app-shell-main .tc-tab.is-active {
@@ -9400,7 +8999,6 @@
 
 .app-shell .trainer-console-notice {
   border-radius: 8px;
-  background: var(--shell-surface);
 }
 
 /* The report and history pages had their own backgrounds and paddings. */
@@ -9416,28 +9014,32 @@
   margin-top: 0;
 }
 
+/* The result is a marker that means something: its colour and a line of
+   the same colour, no fill (R17). */
 .app-shell .report-result {
-  border-color: transparent;
+  border: 1px solid rgba(148, 163, 184, 0.5);
+  background: transparent;
 }
 
 .app-shell .report-result.pass {
-  color: #bbf7d0;
-  background: rgba(34, 197, 94, 0.16);
+  border-color: rgba(74, 222, 128, 0.6);
+  color: #4ade80;
 }
 
 .app-shell .report-result.review {
+  border-color: rgba(250, 204, 21, 0.6);
   color: #fde68a;
-  background: rgba(245, 158, 11, 0.16);
+}
+
+.app-shell .report-result.fail {
+  border-color: rgba(248, 113, 113, 0.6);
+  color: #fca5a5;
 }
 
 .app-shell .report-result.running,
 .app-shell .report-result.idle {
+  border-color: rgba(96, 165, 250, 0.6);
   color: #bfdbfe;
-  background: var(--shell-accent-soft);
-}
-
-.app-shell .report-notes textarea {
-  min-height: 110px;
 }
 
 @media (max-width: 900px) {
@@ -9464,109 +9066,7 @@
   }
 }
 
-@media print {
-  .app-shell {
-    display: block;
-    color: #000000;
-    background: #ffffff;
-  }
-
-  .app-shell-sidebar,
-  .app-shell-actions {
-    display: none;
-  }
-}
-
-/* Sign-in, start page and "not available": the same dark look as the app
-   shell, one plain card in the middle, no SCADA picture behind it. */
-.start-shell,
-.trainee-shell {
-  color: #e8eaed;
-  background: #07111f;
-  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
-  font-size: 14px;
-}
-
-.start-card,
-.trainee-card {
-  gap: 20px;
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  border-radius: 14px;
-  background: #0d1a2c;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
-}
-
-.trainee-card {
-  width: min(420px, 100%);
-}
-
-.start-brand img {
-  height: 32px;
-  border-radius: 6px;
-  padding: 4px 8px;
-}
-
-.start-brand p {
-  color: #9fb3ca;
-  font-weight: 500;
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-.start-brand h1 {
-  font-size: 22px;
-  font-weight: 600;
-}
-
-.start-question {
-  color: #9fb3ca;
-  font-size: 14px;
-  font-weight: 500;
-}
-
-.start-role {
-  min-height: 0;
-  border-color: rgba(148, 163, 184, 0.18);
-  background: #132238;
-}
-
-.start-role:hover,
-.start-role:focus-visible {
-  border-color: #3b82f6;
-  transform: none;
-}
-
-.start-role strong {
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.start-role-tag {
-  font-weight: 600;
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-.start-role.is-trainer .start-role-tag,
-.start-role.is-trainee .start-role-tag {
-  color: #bfdbfe;
-  background: rgba(59, 130, 246, 0.16);
-}
-
-.start-footer {
-  border-color: rgba(148, 163, 184, 0.18);
-  color: #64748b;
-}
-
-.start-footer button {
-  color: #93c5fd;
-  font-weight: 500;
-}
-
-.sign-in-note {
-  color: #9fb3ca;
-}
-
+/* The trainee's join form (TraineeScreen.tsx). */
 .trainee-join label span {
   color: #9fb3ca;
   font-size: 12px;
@@ -9577,10 +9077,10 @@
 
 .trainee-join input,
 .trainee-join select {
-  border: 1px solid rgba(148, 163, 184, 0.3);
+  border: 1px solid #6b7c96;
   border-radius: 8px;
   color: #e8eaed;
-  background: #081321;
+  background: transparent;
 }
 
 .trainee-join input:focus {
@@ -9593,13 +9093,13 @@
   border: 0;
   border-radius: 8px;
   color: #ffffff;
-  background: #3b82f6;
+  background: #2563eb;
   font-weight: 500;
 }
 
 .trainee-join button:hover,
 .trainee-monitors button:hover {
-  background: #2563eb;
+  background: #1d4ed8;
 }
 
 .trainee-join button.trainee-leave {
@@ -9607,13 +9107,7 @@
   background: none;
 }
 
-/* The trainee's session page sits in the app shell: the card on the left. */
-.app-shell .trainee-card {
-  width: min(480px, 100%);
-  padding: 24px;
-  box-shadow: none;
-}
-
+/* The trainee's session page sits in the app shell, on the left. */
 .app-shell-main .trainee-status {
   border-radius: 10px;
 }
@@ -9646,15 +9140,11 @@
 .app-shell-main .trainee-monitors button {
   border-color: transparent;
   color: #ffffff;
-  background: #3b82f6;
+  background: #2563eb;
 }
 
 .trainee-status strong {
   font-weight: 600;
-}
-
-.app-shell-main .trainee-status {
-  background: #132238;
 }
 
 .app-shell-main .trainee-facts {
@@ -9678,11 +9168,10 @@
   height: 100%;
   box-sizing: border-box;
   overflow-y: auto;
-  border-left: 1px solid rgba(148, 163, 184, 0.18);
+  border-left: 1px solid rgba(148, 163, 184, 0.3);
   padding: 22px 24px;
   color: #f8fafc;
   background: #0d1a2c;
-  box-shadow: -20px 0 60px rgba(0, 0, 0, 0.4);
   animation: side-panel-in 0.18s ease-out;
 }
 
@@ -9732,37 +9221,8 @@
   color: #9fb3ca;
 }
 
-.side-panel-field {
-  display: grid;
-  gap: 6px;
-}
-
-.side-panel-field > span {
-  color: #9fb3ca;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.side-panel-field input {
-  height: 40px;
-  border: 1px solid rgba(148, 163, 184, 0.3);
-  border-radius: 8px;
-  padding: 0 12px;
-  box-sizing: border-box;
-  color: #f8fafc;
-  background: #081321;
-  font: inherit;
-}
-
-.side-panel-field input:focus {
-  border-color: #3b82f6;
-  outline: none;
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.2);
-}
-
-.side-panel-field small,
 .side-panel-switch small {
-  color: #64748b;
+  color: #9fb3ca;
   font-size: 12px;
 }
 
@@ -9770,9 +9230,10 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 4px;
+  box-sizing: border-box;
+  border: 1px solid #6b7c96;
   border-radius: 10px;
-  padding: 4px;
-  background: #081321;
+  padding: 3px;
 }
 
 .app-shell .app-shell-main .segmented button {
@@ -9782,19 +9243,17 @@
   background: transparent;
 }
 
+/* The chosen one filled with the accent: 3.6:1 against the track, white
+   text on it 5.2:1. */
 .app-shell .app-shell-main .segmented button.is-active {
   color: #ffffff;
-  background: #132238;
-  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.3);
+  background: var(--shell-accent-fill);
 }
 
 .side-panel-switch {
   display: flex;
   gap: 12px;
   align-items: flex-start;
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  border-radius: 10px;
-  padding: 12px;
   cursor: pointer;
 }
 
@@ -9805,8 +9264,10 @@
   width: 34px;
   height: 20px;
   margin: 0;
+  box-sizing: border-box;
+  border: 1px solid #6b7c96;
   border-radius: 999px;
-  background: #24344f;
+  background: transparent;
   cursor: pointer;
   transition: background 0.15s ease;
 }
@@ -9814,17 +9275,22 @@
 .side-panel-switch input::after {
   content: "";
   position: absolute;
-  top: 3px;
-  left: 3px;
+  top: 2px;
+  left: 2px;
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #ffffff;
+  background: #cbd5e1;
   transition: transform 0.15s ease;
 }
 
 .side-panel-switch input:checked {
-  background: #3b82f6;
+  border-color: #2563eb;
+  background: #2563eb;
+}
+
+.side-panel-switch input:checked::after {
+  background: #ffffff;
 }
 
 .side-panel-switch input:checked::after {
@@ -9838,14 +9304,6 @@
 
 .side-panel-switch strong {
   font-weight: 500;
-}
-
-.side-panel-error {
-  margin: 0;
-  border-radius: 8px;
-  padding: 8px 12px;
-  color: #fecaca;
-  background: rgba(239, 68, 68, 0.14);
 }
 
 /* Side panel header and the wide panel for a record (SidePanel.tsx). */
@@ -9886,11 +9344,11 @@
 
 .side-panel button.is-primary {
   border-color: transparent;
-  background: #3b82f6;
+  background: #2563eb;
 }
 
 .side-panel button.is-primary:hover {
-  background: #2563eb;
+  background: #1d4ed8;
 }
 
 .side-panel .side-panel-close {
@@ -9945,12 +9403,12 @@
   flex: 1 1 200px;
   max-width: 320px;
   height: 38px;
-  border: 1px solid rgba(148, 163, 184, 0.3);
+  border: 1px solid #6b7c96;
   border-radius: 8px;
   padding: 0 12px;
   box-sizing: border-box;
   color: #f8fafc;
-  background: #081321;
+  background: transparent;
   font: inherit;
 }
 
@@ -10079,6 +9537,11 @@
   background: rgba(245, 158, 11, 0.16);
 }
 
+.result-pill.is-fail {
+  color: #fecaca;
+  background: rgba(239, 68, 68, 0.18);
+}
+
 .result-pill.is-open {
   color: #cbd5e1;
   background: rgba(148, 163, 184, 0.16);
@@ -10106,15 +9569,6 @@
 }
 
 /* Run detail in the side panel (HistoryScreen.tsx). */
-.side-panel .history-scorecard {
-  grid-template-columns: auto minmax(0, 1fr);
-}
-
-.side-panel .history-summary {
-  display: grid;
-  gap: 8px;
-  margin: 0;
-}
 
 .history-people {
   display: flex;
@@ -10147,13 +9601,18 @@
   list-style: none;
 }
 
+/* Plain facts in one line, a dot between them; no boxes. */
 .fact-chips li {
-  border-radius: 6px;
-  padding: 3px 8px;
   color: #cbd5e1;
-  background: #132238;
-  font-size: 12px;
+  font-size: 13px;
   white-space: nowrap;
+}
+
+/* The dot ends the fact before it, so a wrapped line never starts with one. */
+.fact-chips li:not(:last-child)::after {
+  content: "\00B7";
+  margin-left: 6px;
+  color: #9fb3ca;
 }
 
 .side-panel .report-fold summary {
@@ -10170,10 +9629,9 @@
 }
 
 .stat-tiles div {
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  border: 1px solid rgba(148, 163, 184, 0.3);
   border-radius: 12px;
   padding: 14px 16px;
-  background: #0d1a2c;
 }
 
 .stat-tiles dt {
@@ -10196,70 +9654,11 @@
   font-weight: 500;
 }
 
-.score-trend {
-  display: block;
-  width: 100%;
-  height: auto;
-}
-
-.score-trend-grid {
-  stroke: rgba(148, 163, 184, 0.16);
-  stroke-dasharray: 3 4;
-}
-
-.score-trend-axis {
-  fill: #64748b;
-  font-size: 11px;
-}
-
-.score-trend-line {
-  fill: none;
-  stroke: #3b82f6;
-  stroke-width: 2;
-}
-
-.score-trend-dot {
-  stroke: #0d1a2c;
-  stroke-width: 2;
-  cursor: pointer;
-}
-
-.score-trend-dot.is-pass {
-  fill: #22c55e;
-}
-
-.score-trend-dot.is-review {
-  fill: #f59e0b;
-}
-
 .app-shell .progress-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
   gap: 12px;
   align-items: start;
-}
-
-.rate-bar {
-  width: 100%;
-  max-width: 140px;
-  height: 6px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: #24344f;
-}
-
-.rate-bar span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: #22c55e;
-}
-
-.rate-label {
-  display: block;
-  margin-top: 4px;
-  color: #9fb3ca;
-  font-size: 12px;
 }
 
 .recent-runs {
@@ -10324,38 +9723,19 @@
   }
 }
 
-/* Printing a run prints the open panel only. */
-@media print {
-  .app-shell:has(.side-panel) .app-shell-main > :not(.side-panel-backdrop) {
-    display: none;
-  }
+/* At 400% zoom a wide table scrolls inside its card, not the whole page. */
+.app-shell .progress-grid .trainer-console-panel {
+  min-width: 0;
+  overflow-x: auto;
+}
 
-  .side-panel-backdrop {
-    position: static;
-    display: block;
-    background: none;
-  }
+.app-shell .table-filters .select-field {
+  min-width: min(220px, 100%);
+}
 
-  .side-panel {
-    width: 100%;
-    height: auto;
-    border: 0;
-    padding: 0;
-    box-shadow: none;
-    animation: none;
-  }
-
-  .side-panel-actions,
-  .side-panel-close {
-    display: none;
-  }
-
-  .side-panel details {
-    display: block;
-  }
-
-  .score-trend-line {
-    stroke: #000000;
+@media (max-width: 480px) {
+  .stat-tiles {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -10370,10 +9750,10 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  border: 1px solid rgba(148, 163, 184, 0.3);
   border-radius: 12px;
   padding: 12px 14px;
-  background: #132238;
+  background: transparent;
   text-align: left;
 }
 
@@ -10384,23 +9764,17 @@
 .app-shell .app-shell-main .trainer-console-scenario-list button.is-selected {
   border-color: #3b82f6;
   background: rgba(59, 130, 246, 0.16);
-  box-shadow: none;
 }
 
 .tc-scenario-icon {
   flex: none;
-  width: 36px;
-  height: 36px;
-  box-sizing: border-box;
-  border-radius: 10px;
-  padding: 7px;
+  width: 24px;
+  height: 24px;
   color: #93c5fd;
-  background: rgba(59, 130, 246, 0.14);
 }
 
 .trainer-console-scenario-list button.is-selected .tc-scenario-icon {
   color: #ffffff;
-  background: #3b82f6;
 }
 
 .tc-scenario-text {
@@ -10421,10 +9795,9 @@
 .app-shell .tc-setup-fields {
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   align-items: end;
-  border: 1px solid rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.3);
   border-radius: 12px;
   padding: 12px 14px;
-  background: #0a1626;
 }
 
 .app-shell .tc-setup-fields .segmented {
@@ -10460,59 +9833,6 @@
   color: #f8fafc;
 }
 
-/* Report: steps and actions as two tabs of one card; notes grow on use. */
-.report-tab-list {
-  display: flex;
-  gap: 4px;
-  margin-bottom: 12px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
-}
-
-.app-shell .app-shell-main .report-tab-list button {
-  margin-bottom: -1px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  padding: 8px 12px;
-  color: #9fb3ca;
-  background: none;
-}
-
-.app-shell .app-shell-main .report-tab-list button:hover {
-  color: #f8fafc;
-  background: none;
-}
-
-.app-shell .app-shell-main .report-tab-list button.is-active {
-  border-bottom-color: #3b82f6;
-  color: #f8fafc;
-}
-
-.report-tab-list button span {
-  margin-left: 6px;
-  border-radius: 999px;
-  padding: 1px 7px;
-  color: #cbd5e1;
-  background: #132238;
-  font-size: 12px;
-}
-
-.report-events {
-  display: grid;
-  gap: 2px;
-}
-
-.app-shell .report-notes textarea {
-  min-height: 44px;
-  resize: vertical;
-  transition: min-height 0.15s ease;
-}
-
-.app-shell .report-notes textarea:focus,
-.app-shell .report-notes textarea.has-text {
-  min-height: 110px;
-}
-
 .report-saved {
   color: #4ade80;
   font-weight: 500;
@@ -10522,53 +9842,7 @@
   color: #f87171;
 }
 
-@media print {
-  .report-tab-list {
-    display: none;
-  }
-
-  .report-tabs [role="tabpanel"] {
-    display: block !important;
-  }
-}
-
-.report-tabs [role="tabpanel"][hidden] {
-  display: none;
-}
-
 /* Actions as plain rows, not boxes. */
-.app-shell .report-events .report-event {
-  align-items: baseline;
-  margin: 0;
-  border: 0;
-  border-radius: 6px;
-  padding: 7px 8px;
-  background: none;
-}
-
-.app-shell .report-events .report-event + .report-event {
-  border-top: 1px solid rgba(148, 163, 184, 0.12);
-  border-radius: 0;
-}
-
-.app-shell .report-events .report-event strong {
-  color: #9fb3ca;
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.app-shell .report-events .report-event p {
-  font-size: 14px;
-  font-weight: 400;
-}
-
-.app-shell .report-events .report-event.is-rejected {
-  background: rgba(239, 68, 68, 0.1);
-}
-
-.app-shell .report-events .report-event.is-rejected p {
-  color: #fecaca;
-}
 
 .app-shell .app-shell-main .trainer-console-scenario-list button {
   justify-content: flex-start;
@@ -10595,7 +9869,6 @@
 .app-shell .select-field-menu {
   border-radius: 10px;
   padding: 4px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 
 .app-shell .app-shell-main .select-field-menu button {
@@ -10618,8 +9891,7 @@
 
 /* Errors and warnings on the trainer pages: a calm banner. */
 .app-shell .trainer-console-notice {
-  border: 1px solid rgba(250, 204, 21, 0.3);
-  border-left-width: 3px;
+  border: 1px solid rgba(250, 204, 21, 0.45);
   border-radius: 8px;
   padding: 10px 14px;
   background: rgba(250, 204, 21, 0.08);
@@ -10635,12 +9907,11 @@
   align-items: center;
   gap: 10px;
   max-width: min(420px, calc(100vw - 48px));
-  border: 1px solid rgba(74, 222, 128, 0.35);
+  border: 1px solid rgba(74, 222, 128, 0.5);
   border-radius: 10px;
   padding: 10px 10px 10px 14px;
   color: #f8fafc;
-  background: #10233a;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  background: #0d1a2c;
   animation: toast-in 0.2s ease-out;
 }
 
@@ -10651,16 +9922,26 @@
   }
 }
 
+/* The trainer's short notices (TrainerPopups.tsx): stacked above one another. */
+.trainer-popups {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.trainer-popups .toast {
+  position: static;
+}
+
 .toast-tick {
-  display: grid;
   flex: none;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  color: #052e16;
-  background: #4ade80;
-  font-size: 13px;
+  color: #4ade80;
+  font-size: 15px;
   font-weight: 700;
 }
 
@@ -10729,14 +10010,10 @@
 
 /* Empty states (EmptyState.tsx). */
 .empty-state-icon {
-  width: 44px;
-  height: 44px;
-  box-sizing: border-box;
-  margin-bottom: 6px;
-  border-radius: 12px;
-  padding: 10px;
+  width: 28px;
+  height: 28px;
+  margin-bottom: 4px;
   color: #93c5fd;
-  background: rgba(59, 130, 246, 0.12);
 }
 
 .empty-state > button {
@@ -10764,12 +10041,11 @@
 .confirm-dialog {
   width: min(420px, 100%);
   box-sizing: border-box;
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  border: 1px solid rgba(148, 163, 184, 0.3);
   border-radius: 14px;
   padding: 20px 22px;
   color: #f8fafc;
   background: #0d1a2c;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
 }
 
 .confirm-dialog h2 {
@@ -10842,54 +10118,6 @@
   background: rgba(148, 163, 184, 0.14);
 }
 
-.score-trend-point {
-  cursor: pointer;
-}
-
-.score-trend-hit {
-  fill: transparent;
-}
-
-.score-trend-point:hover .score-trend-dot {
-  stroke: #f8fafc;
-}
-
-.score-trend-legend {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 18px;
-  margin: 8px 0 0;
-  color: #9fb3ca;
-  font-size: 12px;
-}
-
-.score-trend-legend span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.score-trend-legend i {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-}
-
-.score-trend-legend i.is-pass {
-  border-radius: 50%;
-  background: #22c55e;
-}
-
-.score-trend-legend i.is-review {
-  background: #f59e0b;
-  transform: rotate(45deg) scale(0.85);
-}
-
-.score-trend-legend span:last-child {
-  margin-left: auto;
-}
-
 /* Trainer console, UAT fixes (wave 1). */
 
 /* Practice and Assessment read apart at a glance, beside the run state. */
@@ -10945,14 +10173,753 @@
 }
 
 /* Trainer notes on a saved run, in History. */
-.history-notes-edit {
-  display: grid;
-  gap: 8px;
+
+/* ===== Sign-in, set-up and "Not available" (SignInPage.tsx, LoginPage.tsx) =====
+   Flat on the page colour like the app shell: no card, no shadow, no
+   picture behind (R17). Set-up is two columns (design A). */
+.auth-page {
+  min-height: 100vh;
+  box-sizing: border-box;
+  color: #e8eaed;
+  background: #07111f;
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
 }
 
-.history-notes-edit textarea {
+.auth-column {
+  width: min(380px, calc(100% - 32px));
+  margin: 0 auto;
+  padding: max(48px, 15vh) 0 48px;
+}
+
+.auth-brand img {
+  display: block;
+  width: auto;
+  height: 44px;
+  box-sizing: border-box;
+  border-radius: 6px;
+  padding: 6px 10px;
+  background: #ffffff;
+}
+
+.auth-brand p {
+  margin: 14px 0 0;
+  color: #9fb3ca;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+}
+
+.auth-page h1 {
+  margin: 40px 0 0;
+  color: #ffffff;
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.auth-column > .auth-lead {
+  margin-top: 12px;
+}
+
+.auth-column > .auth-lead + .auth-form {
+  margin-top: 24px;
+}
+
+.auth-column > .auth-foot {
+  margin-top: 16px;
+}
+
+/* Waiting for the server: the line sits where a page's heading would. */
+.auth-column > .auth-waiting {
+  margin-top: 40px;
+}
+
+.auth-column > .form-actions,
+.auth-column > .auth-primary {
+  margin-top: 24px;
+}
+
+.auth-form > h1 {
+  margin-bottom: 6px;
+}
+
+.auth-form {
+  display: grid;
+  gap: 18px;
+}
+
+.auth-lead {
+  margin: 0;
+  max-width: 420px;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.auth-form > h1 + .auth-lead {
+  margin-top: -10px;
+  margin-bottom: 8px;
+}
+
+.auth-note {
+  margin: 0;
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  border-radius: 8px;
+  padding: 10px 14px;
+  color: #fde68a;
+  font-size: 14px;
+}
+
+.auth-foot {
+  margin: 0;
+  color: #9fb3ca;
+  font-size: 14px;
+}
+
+.auth-primary,
+.auth-page button.is-primary {
   width: 100%;
-  min-height: 64px;
-  resize: vertical;
-  padding: 8px 10px;
+  height: 48px;
+  border: 0;
+  border-radius: 8px;
+  color: #ffffff;
+  background: #2563eb;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.auth-primary:hover:not(:disabled),
+.auth-page button.is-primary:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.auth-primary:disabled,
+.auth-page button.is-primary:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.auth-quiet {
+  height: 48px;
+  border: 1px solid #6b7c96;
+  border-radius: 8px;
+  padding: 0 18px;
+  color: #e8eaed;
+  background: transparent;
+  font: inherit;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.auth-quiet:hover {
+  border-color: #9fb3ca;
+}
+
+.form-actions .auth-primary,
+.auth-page .form-actions button.is-primary {
+  width: auto;
+  padding: 0 22px;
+}
+
+.auth-setup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.auth-setup-intro {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid rgba(148, 163, 184, 0.22);
+  padding: 72px 64px;
+}
+
+.auth-setup-intro .auth-brand img {
+  width: max-content;
+}
+
+.auth-setup-title {
+  max-width: 460px;
+  margin: 56px 0 14px;
+  color: #ffffff;
+  font-size: 38px;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -0.015em;
+}
+
+.auth-setup-text {
+  max-width: 440px;
+  margin: 0 0 32px;
+  color: #9fb3ca;
+  line-height: 1.6;
+}
+
+.auth-setup-intro .setup-steps {
+  margin-top: auto;
+}
+
+.auth-setup-form {
+  display: flex;
+  align-items: center;
+  padding: 72px 64px;
+}
+
+.auth-setup-form .auth-form {
+  width: 100%;
+  max-width: 440px;
+}
+
+.auth-setup-form h1 {
+  margin-top: 0;
+}
+
+@media (max-width: 900px) {
+  .auth-setup {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .auth-setup-intro {
+    border-right: 0;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+    padding: 32px 24px;
+  }
+
+  .auth-setup-title {
+    margin-top: 32px;
+    font-size: 30px;
+  }
+
+  .auth-setup-form {
+    padding: 32px 24px;
+  }
+}
+
+/* A field of the sign-in, set-up and account forms (FormField.tsx). */
+.form-field {
+  display: grid;
+  gap: 6px;
+}
+
+.form-field-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  font-size: 14px;
+}
+
+.form-field-label label {
+  font-weight: 600;
+}
+
+.form-field-label span {
+  color: #9fb3ca;
+}
+
+.form-field-label span::before {
+  content: "\00B7\00A0";
+}
+
+.form-field input {
+  width: 100%;
+  height: 46px;
+  box-sizing: border-box;
+  border: 1px solid #6b7c96;
+  border-radius: 8px;
+  padding: 0 14px;
+  color: #e8eaed;
+  background: transparent;
+  font: inherit;
+  font-size: 16px;
+}
+
+.form-field input:focus {
+  border-color: #60a5fa;
+}
+
+.password-input {
+  position: relative;
+}
+
+.password-input input {
+  padding-right: 72px;
+}
+
+.password-input button,
+.app-shell .app-shell-main .password-input button {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  height: 34px;
+  border: 0;
+  border-radius: 6px;
+  padding: 0 10px;
+  color: #9fb3ca;
+  background: none;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.password-input button:hover,
+.app-shell .app-shell-main .password-input button:hover:not(:disabled) {
+  color: #ffffff;
+  background: none;
+}
+
+.side-panel .form-field input {
+  height: 40px;
+  font-size: 14px;
+}
+
+.app-shell .app-shell-main .side-panel .password-input button {
+  top: 3px;
+}
+
+.form-error {
+  margin: 0;
+  color: #fca5a5;
+  font-size: 14px;
+}
+
+.form-note {
+  margin: -8px 0 0;
+  color: #9fb3ca;
+  font-size: 13px;
+}
+
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 0;
+}
+
+.auth-form .form-actions,
+.form-actions.is-start {
+  justify-content: flex-start;
+}
+
+.form-actions-gap {
+  flex: 1;
+}
+
+.app-shell .app-shell-main button.is-danger-quiet {
+  border-color: rgba(248, 113, 113, 0.5);
+  color: #fca5a5;
+  background: transparent;
+}
+
+.app-shell .app-shell-main button.is-danger-quiet:hover:not(:disabled) {
+  border-color: rgba(248, 113, 113, 0.8);
+  background: rgba(248, 113, 113, 0.1);
+}
+
+/* A new host's first steps (SetupSteps.tsx): on set-up, then on People
+   until the first lesson has run. */
+.setup-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.setup-steps li {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+  padding: 16px 0;
+  color: #9fb3ca;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.setup-steps i {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  box-sizing: border-box;
+  border: 1px solid #6b7c96;
+  border-radius: 50%;
+  font-size: 14px;
+  font-style: normal;
+}
+
+.setup-steps li.is-now {
+  color: #ffffff;
+}
+
+.setup-steps li.is-now i {
+  border-color: #2563eb;
+  color: #ffffff;
+  background: #2563eb;
+}
+
+.setup-steps li.is-done i {
+  border-color: #4ade80;
+  color: #4ade80;
+}
+
+.app-shell .setup-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 1px solid var(--shell-border-strong);
+  border-radius: 12px;
+}
+
+.app-shell .setup-steps li {
+  min-height: 40px;
+  border-top: 0;
+  padding: 12px 16px;
+  font-size: 14px;
+}
+
+.app-shell .setup-steps li + li {
+  border-left: 1px solid var(--shell-border-strong);
+}
+
+/* People: the accounts, one Edit each. */
+.people-list {
+  border: 1px solid var(--shell-border-strong, rgba(148, 163, 184, 0.3));
+  border-radius: 12px;
+  padding: 4px 16px;
+}
+
+.app-shell .people-table td.people-actions button {
+  padding: 5px 14px;
+}
+
+/* A setting the trainer cannot change here, as plain text (M3). */
+.trainer-console-value {
+  display: flex;
+  align-items: center;
+  min-height: 38px;
+  font-weight: 600;
+}
+
+/* ===== Keyboard focus on the shell pages, sign-in and dialogs =====
+   One ring for every control: 2px, 6:1 or more on every dark surface. Some
+   older rules above set outline: none; this wins over them. */
+.app-shell :is(a, button, input, select, textarea, summary, [tabindex]):focus-visible,
+.auth-page :is(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--shell-focus, #60a5fa);
+  outline-offset: 2px;
+}
+
+/* Options sit in a scrolling list: the ring goes inside them. */
+.app-shell .app-shell-main .select-field-menu button:focus-visible {
+  outline-offset: -2px;
+  background: var(--shell-accent-soft);
+}
+
+/* A dialog takes the focus itself when it has no field to start in; the
+   dialog is the visible cue, so no ring around it. */
+.app-shell .app-shell-main :is([role="dialog"], [role="alertdialog"]):focus-visible {
+  outline: none;
+}
+
+/* Windows high-contrast (forced colours): the chosen item of a group keeps a
+   mark of its own. */
+@media (forced-colors: active) {
+  .app-shell .app-shell-main .segmented button.is-active,
+  .app-shell .app-shell-main .select-field-menu button.is-active,
+  .app-shell .app-shell-main .tc-tab.is-active,
+  .app-shell .app-shell-main .trainer-console-scenario-list button.is-selected {
+    forced-color-adjust: none;
+    border-color: Highlight;
+    color: HighlightText;
+    background: Highlight;
+  }
+
+  .app-shell .app-shell-main :is(.segmented button.is-active, .select-field-menu button.is-active, .tc-tab.is-active, .trainer-console-scenario-list button.is-selected) * {
+    border-color: HighlightText;
+    color: HighlightText;
+    background: transparent;
+  }
+}
+
+/* ===== Print: Report, a History run and Progress =====
+   One stylesheet: white paper, black text, a header line with the logo,
+   product and date, and none of the screen's controls (fields, Save, tabs,
+   filters, the page's buttons). */
+.print-header {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 12mm;
+  }
+
+  html,
+  body,
+  #root {
+    min-height: 0;
+    background: #ffffff !important;
+  }
+
+  .app-shell {
+    display: block;
+    min-height: 0;
+    color: #000000;
+    background: #ffffff;
+  }
+
+  .app-shell-main,
+  .app-shell-main.report-shell,
+  .app-shell-main.history-page,
+  .app-shell-main.people-page {
+    min-height: 0;
+    padding: 0;
+    gap: 10px;
+  }
+
+  /* Black on white throughout. */
+  .app-shell,
+  .app-shell * {
+    color: #000000 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+    outline: none !important;
+  }
+
+  .app-shell :is(small, dt, th, time, .is-muted, .table-count, .report-copy) {
+    color: #444444 !important;
+  }
+
+  /* Screen-only controls. */
+  .app-shell-sidebar,
+  .app-shell-actions,
+  .side-panel-actions,
+  .side-panel-close,
+  .app-shell .app-shell-main button.is-primary,
+  .app-shell .report-hero-action,
+  .app-shell .empty-state > button,
+  .app-shell .segmented,
+  .app-shell .table-search,
+  .app-shell .select-field-chevron,
+  .app-shell .report-saved,
+  .app-shell .report-save-error,
+  .toast,
+  .update-banner {
+    display: none !important;
+  }
+
+  .print-header {
+    order: -1;
+    display: flex !important;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 4px;
+    border-bottom: 1px solid #000000;
+    padding-bottom: 6px;
+    font-size: 12px;
+  }
+
+  .print-header img {
+    width: auto;
+    height: 22px;
+  }
+
+  /* A typed note prints as plain text: no box, as tall as its words. */
+  .app-shell .app-shell-main textarea {
+    width: 100%;
+    min-height: 0 !important;
+    height: auto;
+    overflow: visible;
+    border: 0;
+    padding: 0;
+    resize: none;
+    field-sizing: content;
+  }
+
+  /* The chosen trainee stays on paper as plain text. */
+  .app-shell .app-shell-main .select-field-trigger {
+    height: auto;
+    border: 0;
+    padding: 0;
+    font-weight: 600;
+  }
+
+  /* Cards and rows: thin grey lines. */
+  .app-shell .report-card,
+  .app-shell .trainer-console-panel,
+  .app-shell .stat-tiles div,
+  .app-shell .trainer-console-tasks li {
+    border: 1px solid #999999 !important;
+  }
+
+  .app-shell .report-result,
+  .app-shell .result-pill {
+    border: 1px solid #000000 !important;
+  }
+
+  /* Each list keeps its label on paper: the tab text sits above its own list. */
+
+  #report-steps-tab { order: 1; }
+  #report-steps-panel { order: 2; }
+  #report-actions-tab { order: 3; }
+  #report-actions-panel { order: 4; }
+
+  /* One line per action on paper: time, who, action. */
+
+  .app-shell li,
+  .app-shell tr {
+    break-inside: avoid;
+  }
+
+  /* Progress: the chart and pass-rate bars in dark tones that print. */
+
+  /* A History run prints its open panel only, steps and actions unfolded. */
+  .app-shell:has(.side-panel) .app-shell-main > :not(.side-panel-backdrop, .print-header) {
+    display: none;
+  }
+
+  .side-panel-backdrop {
+    position: static;
+    display: block;
+    background: none;
+  }
+
+  .side-panel {
+    width: 100%;
+    height: auto;
+    overflow: visible;
+    border: 0;
+    padding: 0;
+    animation: none;
+  }
+
+  .side-panel details {
+    display: block;
+  }
+}
+
+/* Closed folds print open (browsers without ::details-content skip this). */
+@media print {
+  .side-panel details::details-content {
+    content-visibility: visible;
+    display: block;
+  }
+}
+
+/* Monitor 03 (SBST dry run, 4 Dec): the table fills its box up to the
+   scrollbar, columns placed as on the reference timetable, and the column
+   headers stay in place while the rows scroll. */
+.scada-dom-root--timetable .timetable-dom-row {
+  grid-template-columns: 36px 40px 52px 44px 82px 206px 44px 82px 54px 62px 45px 82px 207px 39px 50px 50px 45px;
+  width: 1220px;
+}
+
+.scada-dom-root--timetable .timetable-dom-row--head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #aeb2c3;
+  /* Covers the sub-pixel seam above the header on the scaled monitor. */
+  box-shadow: 0 -3px 0 #aeb2c3;
+}
+
+.scada-dom-root--timetable .timetable-dom-headings .origin {
+  left: 128px;
+  width: 332px;
+}
+
+.scada-dom-root--timetable .timetable-dom-headings .selected {
+  left: 460px;
+  width: 242px;
+}
+
+.scada-dom-root--timetable .timetable-dom-headings .destination {
+  left: 702px;
+  width: 320px;
+}
+
+/* Trainer Console lifecycle (R8): the state and the result are two chips;
+   one main action, the rest quiet. */
+.trainer-console-status.is-ended {
+  border-left-color: var(--control-action-hover);
+}
+
+.trainer-console-status .trainer-console-chip.tc-result-chip.is-pass {
+  color: #052e16;
+  background: #4ade80;
+}
+
+.trainer-console-status .trainer-console-chip.tc-result-chip.is-fail {
+  color: #450a0a;
+  background: #f87171;
+}
+
+.trainer-console-status-title .tc-end-cue {
+  display: block;
+  margin-top: 4px;
+  color: #d8ecff;
+}
+
+.trainer-console-controls {
+  flex-wrap: wrap;
+}
+
+/* Door Fault: the trainee's release the review waits on (R12). */
+.trainer-console-tasks .tc-step-wait {
+  display: block;
+  margin-top: 2px;
+  color: #fde68a;
+  font-weight: 600;
+}
+
+/* Coach header: the whole line, wrapped, never cut (M6). */
+.training-coach-head {
+  align-items: flex-start;
+}
+
+.training-coach-summary {
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.training-coach-role {
+  margin-left: 8px;
+  border-radius: 999px;
+  padding: 0 6px;
+  color: #0f172a;
+  background: #94a3b8;
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 800;
+}
+
+.training-coach-body .training-coach-first {
+  color: #fde68a;
+}
+
+/* A confirmation shown outside a page's shell (the trainee's Sign out, R10):
+   the same plain buttons as inside it. */
+.confirm-actions button {
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 8px;
+  padding: 7px 14px;
+  color: #e2e8f0;
+  background: #132238;
+  font: inherit;
+  font-weight: 500;
+}
+
+.confirm-actions button:hover {
+  background: #1b2d47;
+}
+
+.confirm-actions button.is-danger {
+  border-color: transparent;
+  color: #ffffff;
+  background: #dc2626;
 }

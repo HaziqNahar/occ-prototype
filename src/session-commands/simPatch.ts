@@ -1,6 +1,11 @@
 import { upsertTimetableRow } from '../scenarioWorkflow'
 import { normalizeLineMapRuntimeState } from '../screens/line-map/lineMapRuntimeState'
-import type { OccSessionState, TrainState } from '../types'
+import { SIGNAL_ROUTE_DEFINITIONS } from '../screens/line-map/routeDefinitions'
+import { getSignalRouteCommandMarkerSegmentIds } from '../screens/line-map/scadaRouteState'
+import { getLessonIdentity, isSameLesson } from '../runWindows'
+import type { LessonIdentity } from '../runWindows'
+import { findBlockClashes, getTrainOccupiedSegmentId } from '../screens/line-map/trainOccupancy'
+import type { LineMapRouteSegmentState, OccSessionState, TrainState } from '../types'
 import type { SimKeyedPatch, SimPatch, SimTrainPatch } from './types'
 
 // The Line Map window runs the train simulation and reports what moved as a
@@ -123,9 +128,6 @@ export function createSimPatch(before: OccSessionState, after: OccSessionState):
     }
   }
 
-  if (before.timetableClock !== after.timetableClock && JSON.stringify(before.timetableClock) !== JSON.stringify(after.timetableClock)) {
-    patch.timetableClock = after.timetableClock
-  }
 
   return Object.keys(patch).length > 0 ? patch : undefined
 }
@@ -144,6 +146,29 @@ function applyKeyed<T>(current: Record<string, T>, patch: SimKeyedPatch<T> | und
   return next
 }
 
+// Route grants (the Define Route markers) are set and unset by commands on
+// the server only: no window's timetable update can take one away or add one.
+const ROUTE_GRANT_MARKER_IDS: ReadonlySet<string> = new Set(SIGNAL_ROUTE_DEFINITIONS.flatMap((route) => getSignalRouteCommandMarkerSegmentIds(route)))
+
+// Route rails held by a server-run train are not the window's to set or clear.
+function withoutServerTrainSegments(
+  current: Record<string, LineMapRouteSegmentState>,
+  patch: SimKeyedPatch<LineMapRouteSegmentState> | undefined,
+  serverTrainIds: ReadonlySet<string>,
+): SimKeyedPatch<LineMapRouteSegmentState> | undefined {
+  if (!patch) {
+    return patch
+  }
+
+  const isServerTrain = (segment: LineMapRouteSegmentState | undefined) => Boolean(segment && serverTrainIds.has(segment.trainId))
+  const isWindowKey = (key: string) => !ROUTE_GRANT_MARKER_IDS.has(key) && !isServerTrain(current[key])
+
+  return {
+    remove: (patch.remove ?? []).filter(isWindowKey),
+    set: Object.fromEntries(Object.entries(patch.set ?? {}).filter(([key, value]) => isWindowKey(key) && !isServerTrain(value))),
+  }
+}
+
 function pickSimTrainFields(patch: SimTrainPatch) {
   const fields: Partial<Pick<TrainState, SimTrainField>> = {}
 
@@ -156,11 +181,15 @@ function pickSimTrainFields(patch: SimTrainPatch) {
   return fields
 }
 
-export function applySimPatch(session: OccSessionState, patch: SimPatch): OccSessionState {
+// serverTrainIds: trains the server runs (training-scenarios/trainMovement.ts,
+// getServerControlledTrainIds). A patch never moves them or their routes: the
+// server's own state wins, so a late or stale window cannot undo a move.
+export function applySimPatch(session: OccSessionState, patch: SimPatch, serverTrainIds: ReadonlySet<string> = new Set()): OccSessionState {
   let next = session
+  const trainPatches = (patch.trains ?? []).filter((train) => !serverTrainIds.has(train.id))
 
-  if (patch.trains?.length) {
-    const patches = new Map(patch.trains.map((train) => [train.id, train]))
+  if (trainPatches.length) {
+    const patches = new Map(trainPatches.map((train) => [train.id, train]))
     const knownIds = new Set(session.trains.map((train) => train.id))
     const trains = session.trains.map((train) => {
       const trainPatch = patches.get(train.id)
@@ -178,7 +207,7 @@ export function applySimPatch(session: OccSessionState, patch: SimPatch): OccSes
       return updated
     })
     // A scenario workflow can put a train on the map that the roster lacks.
-    const added = patch.trains
+    const added = trainPatches
       .filter((train) => !knownIds.has(train.id) && typeof train.x === 'number' && typeof train.y === 'number')
       .map((train): TrainState => ({
         direction: 'right',
@@ -201,7 +230,7 @@ export function applySimPatch(session: OccSessionState, patch: SimPatch): OccSes
       lineMap: {
         ...lineMap,
         platformDoorStates: applyKeyed(lineMap.platformDoorStates, patch.platformDoorStates),
-        routeSegments: applyKeyed(lineMap.routeSegments, patch.routeSegments),
+        routeSegments: applyKeyed(lineMap.routeSegments, withoutServerTrainSegments(lineMap.routeSegments, patch.routeSegments, serverTrainIds)),
       },
     }
   }
@@ -225,9 +254,132 @@ export function applySimPatch(session: OccSessionState, patch: SimPatch): OccSes
     next = { ...next, timetableRows: rows }
   }
 
-  if (patch.timetableClock) {
-    next = { ...next, timetableClock: patch.timetableClock }
-  }
 
   return next
+}
+
+// How the Line Map window that runs the trains sends what moved
+// (useOccSession.ts). One patch on its way at a time. Each train's step is
+// its own update, so every update made while a patch is on its way waits, in
+// order; once that patch is answered they are all worked out on what the
+// window then shows and sent as one patch. None is dropped (keeping only the
+// latest lost other trains' steps: departures late, blocks skipped). Updates
+// made for a lesson or run the window no longer shows are not sent.
+export type SimulationUpdater = (current: OccSessionState) => OccSessionState
+
+// What became of an update: worked out now ('ran'), kept until the patch on
+// its way is answered ('queued', worked out then), or not this window's to
+// send ('dropped': it does not run the trains).
+export type SimulationDelivery = 'dropped' | 'queued' | 'ran'
+
+export type SimulationHost = {
+  // This window runs the trains now (the session's simulation owner).
+  isOwner: () => boolean
+  // What the window shows now (the server's state and its own unconfirmed commands).
+  getDisplay: () => OccSessionState
+  // Sends one patch; settles with the server's answer.
+  send: (patch: SimPatch) => Promise<unknown>
+}
+
+export function createSimulationSender(host: SimulationHost) {
+  let open = false
+  let waiting: Array<{ identity: LessonIdentity; updater: SimulationUpdater }> = []
+
+  const send = (updaters: readonly SimulationUpdater[]) => {
+    const current = host.getDisplay()
+    const next = updaters.reduce((state, updater) => updater(state), current)
+    const patch = next === current ? undefined : createSimPatch(current, next)
+
+    if (!patch) {
+      return
+    }
+
+    open = true
+
+    const answered = () => {
+      const shown = getLessonIdentity(host.getDisplay())
+      const due = waiting.filter((item) => isSameLesson(item.identity, shown)).map((item) => item.updater)
+
+      open = false
+      waiting = []
+
+      if (due.length > 0 && host.isOwner()) {
+        send(due)
+      }
+    }
+
+    void host.send(patch).then(answered, answered)
+  }
+
+  return (updater: SimulationUpdater): SimulationDelivery => {
+    if (!host.isOwner()) {
+      return 'dropped'
+    }
+
+    if (open) {
+      waiting.push({ identity: getLessonIdentity(host.getDisplay()), updater })
+      return 'queued'
+    }
+
+    send([updater])
+    return 'ran'
+  }
+}
+
+// One train per block, checked on the server for every window update (the
+// window's own playback waits for a clear block; this catches an update
+// worked out on an older picture, or two windows). A train the update would
+// put on a block another train holds stays where it was, with its rails; the
+// rest of the update stands. Nothing is hidden or removed.
+export function keepOneTrainPerBlock(before: OccSessionState, after: OccSessionState): OccSessionState {
+  const known = new Set(findBlockClashes(before.trains).map((clash) => clash.trainIds.join('|')))
+  const beforeById = new Map(before.trains.map((train) => [train.id, train]))
+  const moved = (train: TrainState) => {
+    const was = beforeById.get(train.id)
+
+    return !was
+      || was.lineMapVisible !== train.lineMapVisible
+      || getTrainOccupiedSegmentId(was) !== getTrainOccupiedSegmentId(train)
+  }
+  const kept = new Set<string>()
+  let trains = after.trains
+
+  for (;;) {
+    const byId = new Map(trains.map((train) => [train.id, train]))
+    const stay = findBlockClashes(trains)
+      .filter((clash) => !known.has(clash.trainIds.join('|')))
+      .flatMap((clash) => clash.trainIds.filter((trainId) => !kept.has(trainId) && beforeById.has(trainId) && moved(byId.get(trainId)!)).slice(-1))
+
+    if (stay.length === 0) {
+      break
+    }
+
+    stay.forEach((trainId) => kept.add(trainId))
+    trains = trains.map((train) => (kept.has(train.id) ? beforeById.get(train.id)! : train))
+  }
+
+  if (kept.size === 0) {
+    return after
+  }
+
+  const beforeLineMap = normalizeLineMapRuntimeState(before.lineMap)
+  const afterLineMap = normalizeLineMapRuntimeState(after.lineMap)
+  const routeSegments = { ...afterLineMap.routeSegments }
+
+  new Set([...Object.keys(beforeLineMap.routeSegments), ...Object.keys(afterLineMap.routeSegments)]).forEach((segmentId) => {
+    const was = beforeLineMap.routeSegments[segmentId]
+    const now = afterLineMap.routeSegments[segmentId]
+
+    if (was === now || !(kept.has(was?.trainId ?? '') || kept.has(now?.trainId ?? ''))) {
+      return
+    }
+
+    if (was) {
+      routeSegments[segmentId] = was
+    } else {
+      delete routeSegments[segmentId]
+    }
+  })
+
+  return { ...after, lineMap: { ...afterLineMap, routeSegments }, trains }
 }

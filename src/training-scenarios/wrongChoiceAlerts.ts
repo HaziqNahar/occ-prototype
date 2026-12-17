@@ -2,7 +2,8 @@ import { isRunActive } from '../session-commands/runGuards'
 import type { SessionCommand } from '../session-commands/types'
 import type { OccSessionState } from '../types'
 import { getTrainingScenarioDefinition } from './definitions'
-import { getActiveTrainingScenarioTargetTrainId, getEligibleLaunchScenarioTargetOptions } from './targetSelection'
+import { getLaunchLessonTrain } from './launchLesson'
+import { isActiveTrainingScenarioTargetTrain } from './targetSelection'
 import type { TrainingScenarioKind } from './types'
 
 // The "pop-up window alert if select wrongly" steps of the client's Launch and
@@ -104,11 +105,11 @@ function findCheck(scenario: TrainingScenarioKind, type: WrongChoiceCheck['type'
   ))
 }
 
-// The launch train's numbers as the simulator's timetable gives them.
+// The launch train's numbers as the lesson's timetable gives them.
 function getLaunchTimetableNumbers(session: OccSessionState, trainId: string) {
-  const option = getEligibleLaunchScenarioTargetOptions(session).find((item) => item.trainId === trainId)
+  const train = getLaunchLessonTrain(session, trainId)
 
-  return option ? { scheduleNumber: option.scheduleNumber, trainNumber: option.trainId } : null
+  return train ? { scheduleNumber: train.scheduleNumber, trainNumber: train.trainId } : null
 }
 
 const sameNumber = (left: string, right: string) => /^\d+$/.test(left) && /^\d+$/.test(right) && Number(left) === Number(right)
@@ -126,8 +127,8 @@ export function getWrongChoiceAlert(session: OccSessionState, command: SessionCo
     return null
   }
 
-  const targetTrainId = getActiveTrainingScenarioTargetTrainId(session)
-  const isTarget = (trainId: string) => Boolean(targetTrainId) && trainId === targetTrainId
+  // In a launch lesson, each lesson train on the map is checked.
+  const isTarget = (trainId: string) => Boolean(trainId) && isActiveTrainingScenarioTargetTrain(session, trainId)
   const wrongUnless = (check: WrongChoiceCheck | undefined, value: string) => (
     check && !check.expected.includes(normalize(value)) ? check.alert : null
   )

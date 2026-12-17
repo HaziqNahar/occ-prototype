@@ -83,11 +83,16 @@ type SignInResult = { token: string; user: PublicUser }
 const request = apiRequest
 
 export const authApi = {
+  // Your own password. This browser stays signed in; every other sign-in ends.
+  changePassword: (currentPassword: string, newPassword: string) => (
+    request<{ user: PublicUser }>('/api/auth/password', { body: { currentPassword, newPassword } })
+  ),
   createUser: (account: { admin?: boolean; name: string; password: string; role: UserRole; username: string }) => (
     request<{ user: PublicUser }>('/api/users', { body: account })
   ),
   getStatus: () => request<{ needsSetup: boolean }>('/api/auth/status', { token: null }),
-  listUsers: () => request<{ users: PublicUser[] }>('/api/users'),
+  // firstSignInChange: the server's first sign-in rule (server/config.ts).
+  listUsers: () => request<{ firstSignInChange?: boolean; users: PublicUser[] }>('/api/users'),
   me: (token: string) => request<{ user: PublicUser }>('/api/auth/me', { token }),
   setup: (account: { name: string; password: string; username: string }) => (
     request<SignInResult>('/api/auth/setup', { body: account, token: null })

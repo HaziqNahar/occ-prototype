@@ -12,6 +12,9 @@ import type { SessionCommand, SessionCommandResult } from '../session-commands/t
 import type { OccSessionState, TrainState } from '../types'
 import { isTrainingScenarioTaskComplete } from './assessment'
 import { getTrainingScenarioDefinition } from './definitions'
+import { getCurrentLessonTrainId, isLessonScenario } from './lessons'
+import { hasLaunchTrainStopped } from './lessonScoring'
+import { markRunLedgerStep } from './runLedger'
 import { appendTrainingScenarioEvidence } from './runtimeState'
 import type {
   TrainingScenarioProcedureTrigger,
@@ -107,8 +110,8 @@ function isTriggerMet(
     case 'TIMES_ISSUED':
       return Boolean(train?.recoveryArrivalIssued && train.recoveryDepartureIssued)
     case 'DEPOT_REACHED':
+      // The server's move reached the depot (trainMovement.ts).
       return eventType === 'DEPOT_ENDPOINT_REACHED'
-        || (forTrain && command?.type === 'MANUAL_ROUTE_COMPLETED' && command.depotLeg)
     case 'AT_RT1':
       return Boolean(train?.occupancySegmentId && RT1_SEGMENT_IDS.has(train.occupancySegmentId))
     case 'AT_PLATFORM_NB':
@@ -123,13 +126,15 @@ function isTriggerMet(
     case 'ACTION_NEEDED_CLEARED':
       return train?.recoveryPending === false
     case 'DEPARTED':
-      return Boolean(train && (train.isMoving || getLaunchRouteStepIndex(train) > 1))
+      // The instant the server starts the train moving off RT1 or PGC NB (its
+      // move's departure time), or a launch train already beyond RT1. Train
+      // positions are the server's own: a browser cannot move a
+      // server-controlled train.
+      return Boolean(train && (train.movement?.departedAtSeconds !== undefined || getLaunchRouteStepIndex(train) > 1))
     case 'STOPPED_AT_SKG_NB':
-      // The simulator's stop at SKG NB / R655_617 normalised, or the end of
-      // the manual launch route that hands the train to the timetable.
+      // The server's move stopped at SKG NB and normalised R655_617.
       return (eventType === 'TRAIN_STOPPED_AT_PLATFORM' && eventField('platform') === 'SKG NB')
         || (eventType === 'ROUTE_NORMALISED' && eventField('routeLabel') === LAUNCH_ROUTE_LABEL)
-        || (forTrain && command?.type === 'MANUAL_ROUTE_COMPLETED' && command.launchHandoff)
   }
 }
 
@@ -167,13 +172,18 @@ export function applyTrainingScenarioProcedure(
   }
 
   const definition = getTrainingScenarioDefinition(after.activeScenario.id)
-  const trainId = after.activeScenario.targetTrainId ?? ''
-  const train = trainId ? after.trains.find((item) => item.id === trainId) : undefined
-
-  return definition.tasks.reduce((session, task) => {
+  const done = definition.tasks.reduce((session, task) => {
     const step = task.procedure
+    // A lesson step is for its own train; otherwise the scenario train.
+    const trainId = task.trainId ?? after.activeScenario.targetTrainId ?? ''
+    const train = trainId ? session.trains.find((item) => item.id === trainId) : undefined
 
     if (!step || isTrainingScenarioTaskComplete(session, task) || !isTaskDone(session, step.after)) {
+      return session
+    }
+
+    // A launch train's SKG steps wait for the give-back after the train before it.
+    if (step.afterStopOf && !hasLaunchTrainStopped(session, step.afterStopOf)) {
       return session
     }
 
@@ -181,13 +191,21 @@ export function applyTrainingScenarioProcedure(
       return session
     }
 
-    return appendTrainingScenarioEvidence(
+    // The ledger records the step now, so a later step that waits for it in
+    // this same pass sees it done.
+    return markRunLedgerStep(appendTrainingScenarioEvidence(
       session,
       getTaskSource(task, step.on),
       task.label,
       trainId ? `Train ${trainId}: ${task.label}.` : `${task.label}.`,
-    )
+    ), task.id)
   }, after)
+  // A timed lesson's scenario train is the one the trainee is on.
+  const lessonTrainId = isLessonScenario(done) ? getCurrentLessonTrainId(done) : undefined
+
+  return lessonTrainId && lessonTrainId !== done.activeScenario.targetTrainId
+    ? { ...done, activeScenario: { ...done.activeScenario, targetTrainId: lessonTrainId } }
+    : done
 }
 
 export type TrainingScenarioMessage = {

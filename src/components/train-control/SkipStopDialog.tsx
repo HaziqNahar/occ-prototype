@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
+import { UNAVAILABLE_REASON } from '../../commandResult'
 import type { TrainState } from '../../types'
 import {
   ARRIVAL_TIME_STATION_MENU_OPTIONS,
@@ -12,16 +13,18 @@ import {
 import usePopupDrag from './usePopupDrag'
 import Win98HtmlButton from './Win98HtmlButton'
 
+// The simulator has no command for this (OCC-12): the dialog keeps the SCADA
+// layout, and Apply stays disabled with the reason. Nothing reports success.
+const SKIP_STOP_UNAVAILABLE_REASON = 'Skip Stop is not available in this simulator.'
+
 function SkipStopDialog({
   currentDirection,
   defaultStation,
-  onApply,
   onClose,
   train,
 }: {
   currentDirection: 'NB' | 'SB'
   defaultStation: string
-  onApply: (message: string) => void
   onClose: () => void
   train: TrainState
 }) {
@@ -38,7 +41,6 @@ function SkipStopDialog({
   const [platformScrollIndex, setPlatformScrollIndex] = useState(0)
   const [platformScrollDrag, setPlatformScrollDrag] = useState<{ startIndex: number; startY: number } | null>(null)
   const [skipStopStatus, setSkipStopStatus] = useState<'request' | 'release'>('request')
-  const [status, setStatus] = useState('')
   const stationOptions = ARRIVAL_TIME_STATION_MENU_OPTIONS
   const platformOptions = getChangeEndsPlatformSidingMenuOptions(station, currentDirection)
   const stationScrollMax = Math.max(0, stationOptions.length - ARRIVAL_TIME_STATION_VISIBLE_ROWS)
@@ -151,14 +153,6 @@ function SkipStopDialog({
 
     const dragRatio = (event.clientY - platformScrollDrag.startY) / dragRange
     setPlatformScroll(platformScrollDrag.startIndex + Math.round(dragRatio * platformScrollMax))
-  }
-
-  const applySkipStop = () => {
-    const actionLabel = skipStopStatus === 'request' ? 'request' : 'release'
-    const nextStatus = `Skip stop ${actionLabel} ${station} ${platformSiding}\nCommand successful`
-
-    onApply(nextStatus)
-    onClose()
   }
 
   return (
@@ -334,13 +328,13 @@ function SkipStopDialog({
 
         <fieldset className="arrival-time-dialog__fieldset arrival-time-dialog__fieldset--status skip-stop-dialog__status-fieldset">
           <legend>Status</legend>
-          <output>{status}</output>
+          <output>{SKIP_STOP_UNAVAILABLE_REASON}</output>
         </fieldset>
 
         <div className="arrival-time-dialog__actions skip-stop-dialog__actions">
-          <Win98HtmlButton onClick={() => setStatus('Help selected')}>Help</Win98HtmlButton>
+          <Win98HtmlButton disabled title={UNAVAILABLE_REASON}>Help</Win98HtmlButton>
           <span />
-          <Win98HtmlButton onClick={applySkipStop}>Apply</Win98HtmlButton>
+          <Win98HtmlButton disabled title={SKIP_STOP_UNAVAILABLE_REASON}>Apply</Win98HtmlButton>
           <Win98HtmlButton onClick={onClose}>Close</Win98HtmlButton>
         </div>
       </div>

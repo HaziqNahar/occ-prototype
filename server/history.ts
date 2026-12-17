@@ -20,18 +20,24 @@ export function listRuns(db: OccDatabase): RunSummary[] {
 export function getRunDetail(db: OccDatabase, id: string): RunDetail | null {
   const report = db.getReport(id)
 
-  if (!report) {
+  // A run still going is not in History yet (database.ts listReports).
+  if (!report || report.draft) {
     return null
   }
 
   const run = toRunSummary(report)
-  // The run's own LOAD_SCENARIO is logged just after its start time.
-  const start = run.startedAt ? Date.parse(run.startedAt) : Number.NEGATIVE_INFINITY
+  const startedAt = run.startedAt ? Date.parse(run.startedAt) : Number.NEGATIVE_INFINITY
   const endTime = run.completedAt ?? (typeof report.summary.generatedAt === 'string' ? report.summary.generatedAt : undefined)
   const end = endTime ? Date.parse(endTime) + RUN_WINDOW_SLACK_MS : Number.POSITIVE_INFINITY
+  const commands = run.sessionId
+    ? db.listActions(run.sessionId).filter((row) => row.kind === 'command' && !UNLOGGED_HISTORY_ACTIONS.has(row.action_type ?? ''))
+    : []
+  // The run begins at its own Load, which comes before Start (the trainer
+  // loads, then starts): the last Load logged before the run started.
+  const ownLoad = commands.filter((row) => row.accepted === 1 && row.action_type === 'LOAD_SCENARIO' && Date.parse(row.at) <= startedAt).at(-1)
+  const start = ownLoad ? Date.parse(ownLoad.at) : startedAt
   const inWindow = run.sessionId
-    ? db.listActions(run.sessionId)
-        .filter((row) => row.kind === 'command' && !UNLOGGED_HISTORY_ACTIONS.has(row.action_type ?? ''))
+    ? commands
         .filter((row) => {
           const at = Date.parse(row.at)
 

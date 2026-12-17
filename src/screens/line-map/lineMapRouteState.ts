@@ -6,6 +6,7 @@ import type {
   TrainStatus,
 } from '../../types'
 import {
+  EXCLUSIVE_LINE_MAP_ROUTE_SEGMENT_GROUPS,
   MAP_SECTION_OFFSETS,
   commandData,
   getRouteSegmentIdForTrain,
@@ -19,6 +20,7 @@ import {
   S610_LEGACY_ROUTE_SEGMENT_MIGRATIONS,
   S610_RETIRED_ROUTE_SEGMENT_IDS,
   S610_SIGNAL_TRACK_SEGMENT_IDS,
+  SIGNAL_ROUTE_DEFINITIONS,
 } from './routeDefinitions'
 import {
   createSignalRouteSetPatch,
@@ -26,6 +28,7 @@ import {
 } from './scadaRouteState'
 import {
   getSignalRouteDefinition,
+  isLineMapRouteSegmentActive,
   getSignalRouteLabels as getSignalRouteLabelsForSignalLabel,
   getSignalTrackSegmentId,
 } from './signalRouteState'
@@ -41,7 +44,13 @@ import {
 } from './trainMovementRoutes'
 import { TIMETABLE_PLAYBACK_PROFILE } from './timetablePlayback'
 import {
+  PGC_1115_CROSSOVER_POINT_RAIL_IDS,
+  setPgc1115TimetableTrainPaint,
+  type Pgc1115TimetableTrainPaint,
+} from './railVisualState'
+import {
   enforceLineMapRailStateOwnership,
+  getOtherTrainRouteGrant,
 } from './lineMapRailStateAuthority'
 import {
   getTrainRouteStepFromLineMap,
@@ -50,6 +59,7 @@ import {
   clearLineMapRouteSegmentState,
   clearLineMapRouteSegmentStates,
   createLineMapRouteSegmentState,
+  createLineMapRouteSegmentStates,
   setLineMapRouteSegmentState,
 } from './lineMapRouteSegmentState'
 
@@ -109,21 +119,199 @@ export function createTrainOccupancyRouteSegmentStates(
   trains: readonly TrainState[],
   lineMap: Partial<LineMapRuntimeState> | undefined,
 ): LineMapRuntimeState['routeSegments'] {
-  const current = normalizeLineMapRuntimeState(lineMap)
+  return Object.fromEntries([...getTrainHeadSegmentIds(trains, lineMap).values()].map((segmentId) => [
+    segmentId,
+    createLineMapRouteSegmentState(segmentId, 'DISPATCHED', { updatedAt: 0 }),
+  ]))
+}
 
-  return Object.fromEntries(trains.filter((train) => train.lineMapVisible !== false).flatMap((train) => {
+// The block each train on the map is drawn on (its head block; on a crossover,
+// the point leg it is on), by train id.
+export function getTrainHeadSegmentIds(
+  trains: readonly TrainState[],
+  lineMap: Partial<LineMapRuntimeState> | undefined,
+) {
+  const current = normalizeLineMapRuntimeState(lineMap)
+  const headSegmentIds = new Map<string, string>()
+
+  trains.filter((train) => train.lineMapVisible !== false).forEach((train) => {
     const routeStep = getTrainRouteStepFromLineMap(current, train.id, TRAIN_ROUTE_RENDER_STEPS)
     const segmentId = train.occupancySegmentId ?? routeStep?.segmentId ?? getFlatRailSegmentIdForTrain(train)
 
-    if (!segmentId) {
+    if (segmentId) {
+      headSegmentIds.set(train.id, segmentId)
+    }
+  })
+
+  return headSegmentIds
+}
+
+// One red block per train, always (Haziq, 17 Dec 2026): a rail is drawn red
+// only where a train is drawn (its head block; on a crossover, the point leg).
+// Drawing only: the route data keep the tail's occupancy, which movement,
+// waits, collision checks, signal lamps, route release and lesson checks read.
+// The block behind is drawn as what it goes back to once the train has left
+// it (trainRoutePlaybackState.ts, releaseTrainRouteSegment): Set (white) for
+// another train's route granted over it, otherwise released (yellow).
+export function createRailPaintLineMap(
+  lineMap: LineMapRuntimeState,
+  trains: readonly TrainState[],
+): LineMapRuntimeState {
+  const headSegmentIds = getTrainHeadSegmentIds(trains, lineMap)
+  let routeSegments: LineMapRuntimeState['routeSegments'] | undefined
+
+  Object.entries(lineMap.routeSegments).forEach(([segmentId, state]) => {
+    const headSegmentId = state.status === 'DISPATCHED' && state.trainId ? headSegmentIds.get(state.trainId) : undefined
+
+    if (!headSegmentId || headSegmentId === segmentId) {
+      return
+    }
+
+    const grant = getOtherTrainRouteGrant(lineMap.routeSegments, segmentId, state.trainId)
+
+    routeSegments ??= { ...lineMap.routeSegments }
+    routeSegments[segmentId] = grant
+      ? { ...state, status: 'SET', trainId: grant.trainId }
+      : { ...state, status: 'UNSET' }
+  })
+
+  // PGC crossover stays grey for background timetable trains (Haziq, 17 Dec
+  // 2026, as before wave 9): their set and released legs over P1100-P1103 and
+  // 1115 are not drawn. Drawing only: the route data keep them for movement,
+  // waits and the one-train-per-block checks. The block a train is drawn on
+  // still shows red (trainOccupancyRouteSegments); a route another train holds
+  // over the leg still shows Set.
+  const timetableTrainIds = new Set(trains.filter((train) => train.timetablePlayback).map((train) => train.id))
+
+  if (timetableTrainIds.size > 0) {
+    PGC_CROSSOVER_RAIL_IDS.forEach((segmentId) => {
+      const state = (routeSegments ?? lineMap.routeSegments)[segmentId]
+
+      if (!state?.trainId || !timetableTrainIds.has(state.trainId)) {
+        return
+      }
+
+      const grant = getOtherTrainRouteGrant(lineMap.routeSegments, segmentId, state.trainId)
+
+      routeSegments ??= { ...lineMap.routeSegments }
+
+      if (grant && !timetableTrainIds.has(grant.trainId)) {
+        routeSegments[segmentId] = { ...state, status: 'SET', trainId: grant.trainId }
+      } else {
+        clearLineMapRouteSegmentState(routeSegments, segmentId)
+      }
+    })
+  }
+
+  const painted = routeSegments ?? lineMap.routeSegments
+
+  // No cut-off crossover leg (Haziq, 17 Dec 2026): a released leg is drawn
+  // whole. The point rule (lineMapRailStateAuthority.ts) clears a released
+  // point once its straight is set or occupied; the point is still drawn as
+  // the leg's released state, beside the straight (which keeps showing).
+  CROSSOVER_LEGS.forEach(({ between, points }) => {
+    // Released by a train that ran over this leg (it holds one of its points:
+    // PGC 1115 lies in both crossovers).
+    const released = [...points, ...between]
+      .map((segmentId) => painted[segmentId])
+      .find((state) => (
+        state?.status === 'UNSET'
+        && Boolean(state.trainId)
+        && points.some((pointId) => painted[pointId]?.trainId === state.trainId)
+      ))
+
+    if (!released) {
+      return
+    }
+
+    points.forEach((pointId) => {
+      if (painted[pointId] || !isPointStraightActive(lineMap.routeSegments, pointId)) {
+        return
+      }
+
+      routeSegments ??= { ...lineMap.routeSegments }
+      routeSegments[pointId] = { ...released, segmentId: pointId }
+    })
+  })
+
+  const pgc1115Paints = getPgc1115TimetableTrainPaints(lineMap, routeSegments ?? lineMap.routeSegments, trains, headSegmentIds, timetableTrainIds)
+
+  if (pgc1115Paints.size > 0) {
+    const paintLineMap = { ...lineMap, routeSegments: routeSegments ?? lineMap.routeSegments }
+
+    setPgc1115TimetableTrainPaint(paintLineMap, pgc1115Paints)
+    return paintLineMap
+  }
+
+  return routeSegments ? { ...lineMap, routeSegments } : lineMap
+}
+
+// How each PGC crossover's 1115 piece is drawn for a background timetable
+// train on it whose route state is not drawn: red where the train is on 1115
+// (the leg its route data hold), grey where it is on a point (the point shows
+// red). Only where nothing else is drawn on that crossover.
+function getPgc1115TimetableTrainPaints(
+  lineMap: LineMapRuntimeState,
+  painted: LineMapRuntimeState['routeSegments'],
+  trains: readonly TrainState[],
+  headSegmentIds: ReadonlyMap<string, string>,
+  timetableTrainIds: ReadonlySet<string>,
+) {
+  const paints = new Map<string, Pgc1115TimetableTrainPaint>()
+
+  Object.entries(PGC_1115_CROSSOVER_POINT_RAIL_IDS).forEach(([guideId, pointRailIds]) => {
+    if (painted['rail-1115'] || pointRailIds.some((railId) => painted[railId])) {
+      return
+    }
+
+    trains.forEach((train) => {
+      const headSegmentId = headSegmentIds.get(train.id)
+
+      if (!timetableTrainIds.has(train.id) || !headSegmentId) {
+        return
+      }
+
+      if ((pointRailIds as readonly string[]).includes(headSegmentId)) {
+        paints.set(guideId, paints.get(guideId) ?? 'grey')
+      } else if (headSegmentId === 'rail-1115' && pointRailIds.some((railId) => lineMap.routeSegments[railId]?.trainId === train.id)) {
+        paints.set(guideId, 'train')
+      }
+    })
+  })
+
+  return paints
+}
+
+// The PGC scissors crossover: its four points and track 1115 between.
+const PGC_CROSSOVER_RAIL_IDS = ['rail-P1100', 'rail-P1101', 'rail-P1102', 'rail-P1103', 'rail-1115'] as const
+
+// Each point piece and its straight (model.ts).
+const POINT_STRAIGHT_SEGMENT_IDS = new Map<string, readonly string[]>(EXCLUSIVE_LINE_MAP_ROUTE_SEGMENT_GROUPS.flatMap((group) => (
+  group.sides[0].map((pointId) => [pointId, group.sides.slice(1).flat()] as const)
+)))
+const STRAIGHT_SEGMENT_IDS = new Set<string>(EXCLUSIVE_LINE_MAP_ROUTE_SEGMENT_GROUPS.flatMap((group) => group.sides.slice(1).flat()))
+
+// Each crossover leg's two point pieces and the track between (PGC 1115), as
+// the routes run over them. Two points with a straight track between (P606, 614,
+// P610) are not a crossover.
+const CROSSOVER_LEGS = [...new Map(SIGNAL_ROUTE_DEFINITIONS.flatMap((route) => {
+  const ids = route.realSegmentIds as readonly string[]
+
+  return ids.flatMap((id, start) => {
+    const end = ids.findIndex((other, index) => index > start && POINT_STRAIGHT_SEGMENT_IDS.has(other))
+
+    if (!POINT_STRAIGHT_SEGMENT_IDS.has(id) || end < 0 || ids.slice(start + 1, end).some((other) => STRAIGHT_SEGMENT_IDS.has(other))) {
       return []
     }
 
-    return [[
-      segmentId,
-      createLineMapRouteSegmentState(segmentId, 'DISPATCHED', { updatedAt: 0 }),
-    ]]
-  }))
+    const points = [id, ids[end]].sort()
+
+    return [[points.join('|'), { between: ids.slice(start + 1, end), points }] as const]
+  })
+})).values()]
+
+function isPointStraightActive(routeSegments: LineMapRuntimeState['routeSegments'], pointId: string) {
+  return (POINT_STRAIGHT_SEGMENT_IDS.get(pointId) ?? []).some((segmentId) => isLineMapRouteSegmentActive(routeSegments[segmentId]))
 }
 
 export function getSignalNumber(signal: LineMapSignalData) {
@@ -203,6 +391,12 @@ export function clearLineMapSignalTrackState(
   resetLineMapRouteSegmentState(routeSegments, getSignalTrackSegmentId(signal))
 
   if (routeDefinition) {
+    // The route's crossover legs that are set now: after Unset they read
+    // unset (yellow), like straight track, not blank (slide 17).
+    const setLegSegmentIds = routeDefinition.commandSegmentIds.filter((segmentId) => (
+      /^rail-P[0-9]+$/.test(segmentId) && isLineMapRouteSegmentActive(routeSegments[segmentId])
+    ))
+
     routeDefinition.commandStateSegmentIds.forEach((segmentId) => {
       resetLineMapRouteSegmentState(routeSegments, segmentId)
     })
@@ -215,6 +409,8 @@ export function clearLineMapSignalTrackState(
     })
     Object.assign(routeSegments, routePatch.routeSegments)
     enforceLineMapRailStateOwnership(routeSegments, { prioritySegmentIds: routePatch.prioritySegmentIds })
+    Object.assign(routeSegments, createLineMapRouteSegmentStates(setLegSegmentIds, 'UNSET'))
+    enforceLineMapRailStateOwnership(routeSegments)
 
     if (signal.label === 'S610') {
       clearLineMapRouteSegmentStates(routeSegments, S610_RETIRED_ROUTE_SEGMENT_IDS)

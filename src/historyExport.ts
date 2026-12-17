@@ -1,6 +1,9 @@
 import { describeAction } from './history'
 import { getScenarioTaskPlaceLabel } from './iosScenarioRoles'
-import type { RunDetail, RunSummary, TraineeProgress } from './history'
+import { getNotesOnRecord } from './reportNotes'
+import { buildRunStepTable } from './stepTable'
+import type { StepCellState } from './stepTable'
+import type { RunDetail, RunSummary, RunTaskResult, TraineeProgress } from './history'
 
 // CSV exports of past runs and trainee progress, for training records and
 // spreadsheets. Built from what the server already let this person see.
@@ -47,12 +50,28 @@ export function formatExportTime(value: string | undefined, withSeconds = false)
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${time}`
 }
 
-const resultLabel = (result: string) => (result === 'IN PROGRESS' ? 'NOT COMPLETED' : result)
+const resultLabel = (result: string) => result
 const trainees = (run: RunSummary) => run.trainees.map((trainee) => trainee.name).join('; ')
+
+// The notes as on record: the signed version and its signer, then words not
+// covered by a sign-off (never signed, or changed after it).
+const NOTES_HEADERS = ['Notes status', 'Signed notes', 'Signed by', 'Signed at', 'Unsigned notes'] as const
+
+function notesCells(run: RunSummary): Cell[] {
+  const notes = getNotesOnRecord({ notes: run.notes, signed: run.signed, status: run.notesStatus })
+
+  return [
+    notes.statusLabel,
+    notes.signedBy && (notes.signedNotes ?? '(signed words not kept)'),
+    notes.signedBy,
+    formatExportTime(notes.signedAt),
+    notes.unsignedNotes,
+  ]
+}
 
 export function runsToCsv(runs: readonly RunSummary[]) {
   return toCsv([
-    ['Date', 'Trainee', 'Scenario', 'Exercise', 'Session code', 'Mode', 'Result', 'Score %', 'Time', 'Wrong actions', 'Show me used', 'Locate used', 'Completed', 'Trainer notes', 'Run id'],
+    ['Date', 'Trainee', 'Scenario', 'Exercise', 'Session code', 'Mode', 'Result', 'Time', 'Show me used', 'Locate used', 'Completed', ...NOTES_HEADERS, 'Run id'],
     ...runs.map((run) => [
       formatExportTime(run.startedAt ?? run.completedAt),
       trainees(run),
@@ -61,16 +80,39 @@ export function runsToCsv(runs: readonly RunSummary[]) {
       run.sessionCode,
       run.mode?.toLowerCase(),
       resultLabel(run.result),
-      run.score,
       run.durationLabel,
-      run.rejectedActions,
       run.aidsUsed?.showMe,
       run.aidsUsed?.locate,
       run.completed ? 'yes' : 'no',
-      run.notes,
+      ...notesCells(run),
       run.id,
     ]),
   ])
+}
+
+const where = (monitor: string | undefined) => monitor && getScenarioTaskPlaceLabel(monitor)
+const checklistRows = (tasks: readonly RunTaskResult[]) => [
+  ['Checklist', 'Done', 'Critical', 'Where'],
+  ...tasks.map((task) => [task.label, task.complete ? 'yes' : 'no', task.critical ? 'yes' : '', where(task.monitor)]),
+]
+// A step table's cells as the checklist's words: done yes, the failed step
+// no, not reached blank, not for this train a dash.
+const cellText: Record<StepCellState, string> = { done: 'yes', failed: 'no', none: '–', open: '' }
+
+// The checklist: a lesson with several trains as its table (a row per step,
+// a column per train), its Review step below as before.
+function checklist(run: RunDetail) {
+  const table = buildRunStepTable(run.tasks, { result: run.result, scenarioId: run.scenarioId })
+
+  if (!table) {
+    return checklistRows(run.tasks)
+  }
+
+  return [
+    ['Checklist', ...table.trainIds, 'Critical', 'Where'],
+    ...table.rows.map((row) => [row.label, ...row.cells.map((cell) => cellText[cell.state]), row.critical ? 'yes' : '', where(row.monitor)]),
+    ...(table.others.length > 0 ? [[], ...checklistRows(table.others)] : []),
+  ]
 }
 
 // One run: its summary, checklist and every action, in one sheet.
@@ -83,15 +125,12 @@ export function runToCsv(run: RunDetail) {
     ['Session code', run.sessionCode],
     ['Mode', run.mode?.toLowerCase()],
     ['Result', resultLabel(run.result)],
-    ['Score %', run.score],
     ['Time', run.durationLabel],
-    ['Wrong actions', run.rejectedActions],
     ['Show me used', run.aidsUsed?.showMe],
     ['Locate used', run.aidsUsed?.locate],
-    ['Trainer notes', run.notes],
+    ...NOTES_HEADERS.map((header, index) => [header, notesCells(run)[index]]),
     [],
-    ['Checklist', 'Done', 'Critical', 'Where'],
-    ...run.tasks.map((task) => [task.label, task.complete ? 'yes' : 'no', task.critical ? 'yes' : '', task.monitor && getScenarioTaskPlaceLabel(task.monitor)]),
+    ...checklist(run),
     [],
     ['Time', 'Who', 'Role', 'Action', 'Detail', 'Result'],
     ...run.actions.map((action) => [
@@ -114,27 +153,24 @@ export function progressToCsv(progress: TraineeProgress) {
     ['Runs on record', totals.runs],
     ['Completed', totals.completed],
     ['Passed', totals.passed],
-    ['Average score %', totals.completed ? totals.averageScore : ''],
+    ['Failed', totals.failed],
     [],
-    ['Scenario', 'Runs', 'Passed', 'Best %', 'Average %', 'Latest result', 'Latest date'],
+    ['Scenario', 'Runs', 'Passed', 'Failed', 'Latest result', 'Latest date'],
     ...progress.byScenario.map((scenario) => [
       scenario.scenarioTitle,
       scenario.runs,
       scenario.passes,
-      scenario.bestScore,
-      scenario.averageScore,
+      scenario.fails,
       resultLabel(scenario.lastResult),
       formatExportTime(scenario.lastRunAt),
     ]),
     [],
-    ['Run date', 'Scenario', 'Result', 'Score %', 'Time', 'Wrong actions'],
+    ['Run date', 'Scenario', 'Result', 'Time'],
     ...progress.runs.map((run) => [
       formatExportTime(run.startedAt ?? run.completedAt),
       run.scenarioTitle,
       resultLabel(run.result),
-      run.score,
       run.durationLabel,
-      run.rejectedActions,
     ]),
   ])
 }

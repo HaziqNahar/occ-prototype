@@ -21,10 +21,32 @@ export type AssessmentCriterion = {
   weight: number
 }
 
+// The scenarios the trainer's list shows for UAT, by scenario id: every
+// incident of a scenario ('all', so a new Train Withdrawal lesson shows) or
+// only the named ones. The rest stay in the code, off the list. This is the
+// one place to change what the list offers.
+export const UAT_SCENARIOS: Record<string, 'all' | string[]> = {
+  'door-fault': ['Door fault'],
+  'train-launch': 'all',
+  'train-withdrawal': 'all',
+}
+
+export function getUatTemplates(templates: readonly ScenarioTemplate[]) {
+  return templates.flatMap((template): ScenarioTemplate[] => {
+    const shown = UAT_SCENARIOS[template.id]
+
+    if (!shown) {
+      return []
+    }
+
+    return [shown === 'all' ? template : { ...template, incidents: template.incidents.filter((incident) => shown.includes(incident)) }]
+  })
+}
+
 export const scenarioTemplates: ScenarioTemplate[] = [
   {
     affectedMonitors: ['Line Map', 'Timetable', 'IOS'],
-    duration: '06:00',
+    duration: '15:00',
     expectedSteps: [
       'Select an eligible SKG-origin timetable train',
       'Set the launch route from RT depot to SKG',
@@ -33,12 +55,13 @@ export const scenarioTemplates: ScenarioTemplate[] = [
       'Complete trainer review',
     ],
     id: 'train-launch',
-    incidents: ['Train launch'],
+    // The timed lessons (training-scenarios/launchLessonTrains.ts).
+    incidents: ['AM peak', 'PM peak'],
     objective: 'Launch a train from the RT depot into live mainline service while timetable traffic continues.',
     passCondition: 'The selected train reaches mainline service with all required launch tasks complete.',
     status: 'Active',
     target: 'RT1 / RT2 launch to SKG timetable service',
-    title: 'Train Launch',
+    title: 'Manual train launch',
     trainingScenarioKind: 'TRAIN_LAUNCH',
   },
   {
@@ -57,7 +80,8 @@ export const scenarioTemplates: ScenarioTemplate[] = [
       'Complete trainer review',
     ],
     id: 'train-withdrawal',
-    incidents: ['Train withdrawal'],
+    // The timed lessons (training-scenarios/withdrawalLessonTrains.ts).
+    incidents: ['AM peak', 'PM peak'],
     objective: 'Withdraw a live timetable train from mainline service to RT depot without stopping other services.',
     passCondition: 'The selected train reaches the RT depot endpoint with all required withdrawal tasks complete.',
     status: 'Active',

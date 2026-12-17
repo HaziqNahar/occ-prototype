@@ -3,6 +3,7 @@ import type { PublicUser } from '../accounts'
 import { AuthRequestError } from '../authClient'
 import AppShell from '../components/AppShell'
 import EmptyState from '../components/EmptyState'
+import { useDocumentTitle } from '../components/useDocumentTitle'
 import { exerciseApi } from '../exerciseClient'
 import type { ExerciseSummary, TraineeAccount } from '../exerciseClient'
 import type { SessionActor } from '../session-commands/types'
@@ -26,6 +27,7 @@ const EXERCISE_REFRESH_MS = 4000
 // scenario, steps, score and monitors (docs/production-plan.md, phase 5). One
 // exercise shows at a time; its tab says when the other needs the trainer.
 function IosModulesScreen({ getActor, onNavigate, onSignOut, onSignedOut, token, user }: IosModulesScreenProps) {
+  useDocumentTitle('Trainer Console')
   const [exercises, setExercises] = useState<ExerciseSummary[] | null>(null)
   const [trainees, setTrainees] = useState<TraineeAccount[]>([])
   const [message, setMessage] = useState('')

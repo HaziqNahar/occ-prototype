@@ -1,7 +1,7 @@
 import type { TimetablePlaybackPlan } from './timetablePlayback'
 import type { TimetablePlatformDoorPhase } from './platformDoorState'
 import {
-  TIMETABLE_PLATFORM_DOOR_HOLD_MS,
+  getTimetablePlatformStopHoldMs,
   createTimetableStationStopDoorPhaseEntries,
   getTimetableStationStopNextRailDelayMs,
   isTimetableStationStopHolding as isStationStopDoorCycleHolding,
@@ -90,21 +90,34 @@ function isTimetablePlatformStopHolding(plan: TimetablePlaybackPlan, stepIndex: 
   const platformStop = getTimetablePlatformStopForStepIndex(plan, stepIndex)
   const routeStepSignedDelayMs = getTimetablePlaybackBaseSignedStepDelay(plan, stepIndex)
 
-  return Boolean(platformStop) && isStationStopDoorCycleHolding(routeStepSignedDelayMs)
+  return Boolean(platformStop) && isStationStopDoorCycleHolding(routeStepSignedDelayMs, getTimetablePlatformStopHoldMs(platformStop))
 }
 
 function getTimetablePlatformStopForStepIndex(plan: TimetablePlaybackPlan, stepIndex: number) {
   return plan.platformStops.find((stop) => stop.stepIndex === stepIndex)
 }
 
+// The plan's step times already hold at each platform stop
+// (getTimetablePlaybackStepArrivalSeconds), so a trip loaded part-way keeps
+// the same times as one played from the start. A step never comes before the
+// stop before it has held for its dwell; the holds are not added again.
 function getTimetablePlaybackSignedStepDelay(plan: TimetablePlaybackPlan, stepIndex: number) {
-  const routeStepSignedDelayMs = getTimetablePlaybackBaseSignedStepDelay(plan, stepIndex)
-  const priorPlatformStops = plan.platformStops.filter((stop) => (
-    stop.stepIndex < stepIndex
-    && getTimetablePlaybackBaseSignedStepDelay(plan, stop.stepIndex) + TIMETABLE_PLATFORM_DOOR_HOLD_MS > 0
-  ))
+  let shiftMs = 0
 
-  return routeStepSignedDelayMs + (priorPlatformStops.length * TIMETABLE_PLATFORM_DOOR_HOLD_MS)
+  for (let index = 0; index < stepIndex; index += 1) {
+    const stopDelayMs = getTimetablePlaybackBaseSignedStepDelay(plan, index) + shiftMs
+    const holdMs = getTimetablePlatformStopHoldMs(getTimetablePlatformStopForStepIndex(plan, index))
+
+    if (holdMs === 0 || stopDelayMs + holdMs <= 0) {
+      continue
+    }
+
+    const shortByMs = stopDelayMs + holdMs - (getTimetablePlaybackBaseSignedStepDelay(plan, index + 1) + shiftMs)
+
+    shiftMs += Math.max(0, shortByMs)
+  }
+
+  return getTimetablePlaybackBaseSignedStepDelay(plan, stepIndex) + shiftMs
 }
 
 function getTimetablePlaybackBaseSignedStepDelay(plan: TimetablePlaybackPlan, stepIndex: number) {
@@ -162,7 +175,9 @@ function shouldUseDepotLaunchLeadIn(plan: TimetablePlaybackPlan) {
     return false
   }
 
-  if (plan.firstStepIndex > SKG_TIMETABLE_LAUNCH_PLATFORM_STEP_INDEX) {
+  // A train already at SKG NB (its arrival time has come: the RT1 insertion
+  // is at the platform at its origin time) does not run out of RT1 again.
+  if (plan.firstStepIndex >= SKG_TIMETABLE_LAUNCH_PLATFORM_STEP_INDEX) {
     return false
   }
 
@@ -177,7 +192,7 @@ function createTimetablePlatformDoorPhaseEntries(
   stepIndex: number,
   routeStepSignedDelayMs: number,
 ): TimetablePlaybackScheduleEntry[] {
-  return createTimetableStationStopDoorPhaseEntries(routeStepSignedDelayMs)
+  return createTimetableStationStopDoorPhaseEntries(routeStepSignedDelayMs, getTimetablePlatformStopHoldMs(getTimetablePlatformStopForStepIndex(plan, stepIndex)))
     .map(({ delayMs, platformDoorPhase, stationStopPhase }) => ({
       delayMs,
       platformDoorPhase,
@@ -196,7 +211,7 @@ function createTimetableRouteCompletionEntries(
     return []
   }
 
-  const delayMs = getTimetableStationStopNextRailDelayMs(routeStepSignedDelayMs)
+  const delayMs = getTimetableStationStopNextRailDelayMs(routeStepSignedDelayMs, getTimetablePlatformStopForStepIndex(plan, stepIndex)?.holdMs)
 
   if (delayMs < 0) {
     return []

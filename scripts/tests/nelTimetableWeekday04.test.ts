@@ -10,7 +10,6 @@ import {
   createResetSessionState,
   normalizeClientSession,
 } from '../../src/sessionState'
-import { getEligibleLaunchScenarioTargetOptions } from '../../src/training-scenarios/targetSelection'
 import { createTrainingScenarioStartSession } from '../../src/trainingScenarios'
 
 const weekday04Rows = createNelTimetableRows({ timetable: 'NEL_OTES_Weekday_04' })
@@ -58,7 +57,6 @@ assert.equal(normalizeNelTimetableName('NEL_OTES_Weekday_99'), 'NEL_OTES_Weekday
   assert.equal(session.timetableName, 'NEL_OTES_Weekday_04')
   assert.equal(session.timetableRows.length, 773)
   assert.equal(session.trains.length, 62)
-  assert.equal(getEligibleLaunchScenarioTargetOptions(session).length > 0, true)
 
   const doorFault = createTrainingScenarioStartSession(session, 'DOOR_FAULT')
 

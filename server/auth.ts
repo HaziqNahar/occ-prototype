@@ -1,4 +1,5 @@
 import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto'
+import { FIRST_SIGN_IN_PASSWORD_CHANGE } from './config'
 import type { OccDatabase } from './database'
 import { RequestError } from './http'
 import {
@@ -64,10 +65,19 @@ export type NewAccount = {
 export class AuthService {
   private readonly db: OccDatabase
   private readonly failures = new Map<string, { count: number; lockedUntil: number }>()
+  // The first sign-in rule (config.ts); tests turn it on here.
+  readonly firstSignInChange: boolean
 
-  constructor(db: OccDatabase) {
+  constructor(db: OccDatabase, { firstSignInChange = FIRST_SIGN_IN_PASSWORD_CHANGE }: { firstSignInChange?: boolean } = {}) {
     this.db = db
+    this.firstSignInChange = firstSignInChange
     db.deleteExpiredTokens()
+  }
+
+  // An account as the pages see it: the stored first sign-in mark counts
+  // only while the rule is on, so turning it off frees every account.
+  private present(user: PublicUser): PublicUser {
+    return { ...user, mustChangePassword: this.firstSignInChange && user.mustChangePassword === true }
   }
 
   needsSetup() {
@@ -80,9 +90,10 @@ export class AuthService {
       throw new RequestError('The first trainer has already been set up. Sign in instead.', 409)
     }
 
-    const user = await this.createAccount({ ...account, admin: true, role: 'trainer' })
+    // The admin chose this password: no first sign-in change.
+    const user = await this.createAccount({ ...account, admin: true, role: 'trainer' }, { setByAdmin: false })
 
-    return { token: this.issueToken(user.id), user }
+    return { token: this.issueToken(user.id), user: this.present(user) }
   }
 
   async signIn(username: string, password: string) {
@@ -108,7 +119,7 @@ export class AuthService {
 
     this.failures.delete(id)
 
-    return { token: this.issueToken(id), user: stored.user }
+    return { token: this.issueToken(id), user: this.present(stored.user) }
   }
 
   signOut(token: string) {
@@ -116,14 +127,37 @@ export class AuthService {
   }
 
   authenticate(token: string | null | undefined): PublicUser | null {
-    return token ? this.db.findTokenUser(hashToken(token)) : null
+    const user = token ? this.db.findTokenUser(hashToken(token)) : null
+
+    return user ? this.present(user) : null
   }
 
   listUsers() {
-    return this.db.listUsers()
+    return this.db.listUsers().map((user) => this.present(user))
   }
 
-  async createAccount(account: NewAccount) {
+  // Anyone signed in changes their own password, giving the current one. This
+  // sign-in (shared by the windows of this browser) stays; every other ends.
+  async changeOwnPassword(user: PublicUser, token: string, currentPassword: string, newPassword: string) {
+    const stored = this.db.getUser(user.id)
+
+    if (!stored || !(await verifyPassword(currentPassword, stored.passwordHash))) {
+      throw new RequestError('The current password is wrong.', 400)
+    }
+
+    check(getPasswordProblem(newPassword))
+
+    if (newPassword === currentPassword) {
+      throw new RequestError('Choose a password different from the current one.')
+    }
+
+    this.db.updateUser(user.id, { mustChangePassword: false, passwordHash: await hashPassword(newPassword) })
+    this.db.deleteOtherUserTokens(user.id, hashToken(token))
+
+    return this.present(this.db.getUser(user.id)!.user)
+  }
+
+  async createAccount(account: NewAccount, { setByAdmin = true }: { setByAdmin?: boolean } = {}) {
     const id = normalizeUsername(account.id)
 
     check(getUsernameProblem(id))
@@ -138,9 +172,13 @@ export class AuthService {
       throw new RequestError(`The username ${id} is already taken.`, 409)
     }
 
-    this.db.insertUser({ admin: account.role === 'trainer' && account.admin === true, id, name: account.name.trim(), role: account.role }, await hashPassword(account.password))
+    this.db.insertUser(
+      { admin: account.role === 'trainer' && account.admin === true, id, name: account.name.trim(), role: account.role },
+      await hashPassword(account.password),
+      setByAdmin && this.firstSignInChange,
+    )
 
-    return this.db.getUser(id)!.user
+    return this.present(this.db.getUser(id)!.user)
   }
 
   // Admin changes to an account. A new password or switching an account off
@@ -173,6 +211,9 @@ export class AuthService {
     this.db.updateUser(user.id, {
       admin: changes.admin,
       disabled: changes.disabled,
+      // A password the admin sets for someone else is theirs to change at
+      // the next sign-in, while the rule is on.
+      mustChangePassword: changes.password === undefined ? undefined : this.firstSignInChange && user.id !== admin.id,
       name: changes.name?.trim(),
       passwordHash: changes.password === undefined ? undefined : await hashPassword(changes.password),
     })
@@ -181,7 +222,7 @@ export class AuthService {
       this.db.deleteUserTokens(user.id)
     }
 
-    return this.db.getUser(user.id)!.user
+    return this.present(this.db.getUser(user.id)!.user)
   }
 
   private issueToken(userId: string) {

@@ -1,3 +1,4 @@
+import { formatSecondsOfDay, getOccMidnightMs, getOccSecondsOfDay } from './serverTime'
 import type { TimetableClockState, TimetableRow } from './types'
 import type { TimetablePlaybackPlan } from './screens/line-map/timetablePlayback'
 import {
@@ -15,7 +16,14 @@ export const DEFAULT_TIMETABLE_CLOCK_STATE: TimetableClockState = {
   playbackStartSeconds: 0,
 }
 
-function wrapTimetableSeconds(seconds: number) {
+// An instant: server time in epoch ms (a Date is read as its instant).
+export type ClockInstant = number | Date
+
+export function toInstantMs(now: ClockInstant) {
+  return typeof now === 'number' ? now : now.getTime()
+}
+
+export function wrapTimetableSeconds(seconds: number) {
   return ((seconds % SECONDS_PER_TIMETABLE_DAY) + SECONDS_PER_TIMETABLE_DAY) % SECONDS_PER_TIMETABLE_DAY
 }
 
@@ -27,7 +35,7 @@ export function normalizeTimetableClockState(
   clock: Partial<TimetableClockState> | undefined,
 ): TimetableClockState {
   return {
-    mode: clock?.mode === 'PLAYBACK' ? 'PLAYBACK' : 'LIVE',
+    mode: clock?.mode === 'PLAYBACK' || clock?.mode === 'HELD' ? clock.mode : 'LIVE',
     playbackSpeed: normalizePlaybackSpeed(clock?.playbackSpeed),
     playbackStartEpochMs: Number.isFinite(clock?.playbackStartEpochMs)
       ? Number(clock?.playbackStartEpochMs)
@@ -48,47 +56,89 @@ export function getFirstTimetablePlaybackStartSeconds(rows: readonly TimetableRo
 
 export function startTimetablePlaybackClock(
   rows: readonly TimetableRow[],
-  systemNow = new Date(),
+  now: ClockInstant,
   playbackSpeed = DEFAULT_PLAYBACK_SPEED,
 ): TimetableClockState {
+  const nowMs = toInstantMs(now)
+
   return {
     mode: 'PLAYBACK',
     playbackSpeed: normalizePlaybackSpeed(playbackSpeed),
-    playbackStartEpochMs: systemNow.getTime(),
-    playbackStartSeconds: getFirstTimetablePlaybackStartSeconds(rows) ?? getSecondsIntoTimetableDay(systemNow),
+    playbackStartEpochMs: nowMs,
+    playbackStartSeconds: getFirstTimetablePlaybackStartSeconds(rows) ?? getSecondsIntoTimetableDay(new Date(nowMs)),
   }
 }
 
-export function getTimetableClockNow(
+// Seconds into the timetable day that the clock shows at the server instant
+// `now`, with fractions. LIVE is OCC (Singapore) time of day.
+export function getTimetableClockSeconds(
   clock: Partial<TimetableClockState> | undefined,
-  systemNow = new Date(),
+  now: ClockInstant,
 ) {
   const state = normalizeTimetableClockState(clock)
+  const nowMs = toInstantMs(now)
 
   if (state.mode === 'LIVE') {
-    return systemNow
+    return getSecondsIntoTimetableDay(new Date(nowMs))
   }
 
-  const elapsedRealSeconds = Math.max(0, (systemNow.getTime() - state.playbackStartEpochMs) / 1000)
-  const playbackSeconds = wrapTimetableSeconds(
-    state.playbackStartSeconds + (elapsedRealSeconds * state.playbackSpeed),
-  )
-  const playbackNow = new Date(systemNow)
+  if (state.mode === 'HELD') {
+    return state.playbackStartSeconds
+  }
 
-  playbackNow.setHours(0, 0, 0, 0)
-  playbackNow.setSeconds(playbackSeconds)
+  const elapsedRealSeconds = Math.max(0, (nowMs - state.playbackStartEpochMs) / 1000)
 
-  return playbackNow
+  return wrapTimetableSeconds(state.playbackStartSeconds + (elapsedRealSeconds * state.playbackSpeed))
 }
 
-export function formatTimetableClockTime(clock: Partial<TimetableClockState> | undefined, systemNow = new Date()) {
-  const current = getTimetableClockNow(clock, systemNow)
+// The instant whose OCC time of day is what the clock shows at `now` (the
+// timetable code reads times of day from it).
+export function getTimetableClockNow(
+  clock: Partial<TimetableClockState> | undefined,
+  now: ClockInstant,
+) {
+  const state = normalizeTimetableClockState(clock)
+  const nowMs = toInstantMs(now)
 
-  return current.toLocaleTimeString('en-GB', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  })
+  if (state.mode === 'LIVE') {
+    return new Date(nowMs)
+  }
+
+  return new Date(getOccMidnightMs(nowMs) + getTimetableClockSeconds(state, nowMs) * 1000)
+}
+
+// The clock stopped at a time (a loaded lesson, a paused or ended run).
+// Fractions are kept, so a pause loses nothing.
+export function holdTimetableClock(seconds: number): TimetableClockState {
+  return {
+    mode: 'HELD',
+    playbackSpeed: 1,
+    playbackStartEpochMs: 0,
+    playbackStartSeconds: wrapTimetableSeconds(seconds),
+  }
+}
+
+// ... or running from a time at real speed (a run started or resumed).
+export function runTimetableClockFrom(seconds: number, now: ClockInstant): TimetableClockState {
+  return {
+    mode: 'PLAYBACK',
+    playbackSpeed: 1,
+    playbackStartEpochMs: toInstantMs(now),
+    playbackStartSeconds: wrapTimetableSeconds(seconds),
+  }
+}
+
+// Whether the clock stands still (nothing on lesson time is due while it does).
+export function isTimetableClockHeld(clock: Partial<TimetableClockState> | undefined) {
+  return normalizeTimetableClockState(clock).mode === 'HELD'
+}
+
+// HH:MM:SS the clock shows at `now`.
+export function formatTimetableClockTime(clock: Partial<TimetableClockState> | undefined, now: ClockInstant) {
+  const state = normalizeTimetableClockState(clock)
+  const nowMs = toInstantMs(now)
+
+  return formatSecondsOfDay(state.mode === 'LIVE' ? getOccSecondsOfDay(nowMs) : getTimetableClockSeconds(state, nowMs))
 }
 
 export function createTimetableClockKey(clock: Partial<TimetableClockState> | undefined) {

@@ -10,6 +10,9 @@ export type PublicUser = {
   disabled: boolean
   // The username people sign in with, lower case.
   id: string
+  // An admin set this password and the first sign-in rule is on: the owner
+  // chooses a new one before anything else (server/config.ts).
+  mustChangePassword?: boolean
   name: string
   role: UserRole
 }

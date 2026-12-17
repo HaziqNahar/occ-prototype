@@ -1,9 +1,18 @@
 import type { LineMapRuntimeState } from '../../types'
 import { clearLineMapRouteSegmentState } from './lineMapRouteSegmentState'
 
+// Crossovers timetable trains run over: the RT1 launch (P609, P611), and the
+// PGC crossovers to and from the platform the timetable names (photo
+// 20260226_102645, Line 04: PGCN departure over P1103, 1115, P1100; PGCS
+// arrival over P1101, 1115, P1102).
 const TIMETABLE_ALLOWED_GUIDE_RAIL_IDS = new Set([
   'rail-P609',
   'rail-P611',
+  'rail-P1100',
+  'rail-P1101',
+  'rail-P1102',
+  'rail-P1103',
+  'rail-1115',
 ])
 
 export function isTimetableIneligibleGuideRailId(segmentId: string) {

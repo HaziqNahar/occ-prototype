@@ -1,10 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { PointerEvent as ReactPointerEvent } from 'react'
+import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import './App.css'
+import './styles/wave2.css'
 import controlTabIcon from './assets/control-tab-icon.png'
 import { getCommsLog } from './comms/commsCatalog'
 import type { CommsChannel } from './comms/commsCatalog'
 import MonitorWorkspace from './components/MonitorWorkspace'
+import { useDocumentTitle } from './components/useDocumentTitle'
 import { LINE_MAP_PAN_EVENT } from './components/coachTargets'
 import { getStationPanelTrain } from './screens/line-map/stationTrains'
 import type { LineMapPanRequest } from './components/coachTargets'
@@ -26,22 +28,23 @@ import {
 import TrainHoldDialog from './components/train-control/TrainHoldDialog'
 import TrainTimeDialog from './components/train-control/TrainTimeDialog'
 import {
+  DEPARTURE_DESTINATION_REQUIRED_REASON,
   getTrainMarkerDirectionForTimeSelection,
   getTrainServiceDirectionLabel,
 } from './components/train-control/trainTimeOptions'
 import type { TrainTimeSelection } from './components/train-control/trainTimeOptions'
-import type { InspectorPage, TrainAuxiliaryView, TrainDepartureCommandResult } from './components/train-control/trainControlTypes'
+import { getTrainDeparturePlatform, getTrainDepartureTime, getTrainPlannedArrivalTime, getTrainStationaryPlatform } from './components/train-control/trainInspectorTrip'
+import type { InspectorPage, TrainAuxiliaryView } from './components/train-control/trainControlTypes'
 import {
   getAllowedTrainDoorCommands,
   getTrainDoorCommandFromRequest,
+  getTrainDoorCommandLabel,
   getTrainDoorCommandRejectionMessage,
-  getTrainDoorCommandStatusMessage,
   getTrainDoorCommandValue,
   getTrainDoorFailureState,
   getTrainDoorFaultDisplayValue,
   getTrainDoorIsolationStatus,
   getTrainDoorSummaryStatus,
-  getTrainReadinessModeFromCommand,
 } from './components/train-control/trainCommandState'
 import type { TrainDoorCommand } from './components/train-control/trainCommandState'
 import usePopupDrag from './components/train-control/usePopupDrag'
@@ -49,10 +52,12 @@ import Win98HtmlButton from './components/train-control/Win98HtmlButton'
 import WrongChoiceAlert from './components/train-control/WrongChoiceAlert'
 import {
   DEFAULT_LINE_MAP_PAN,
-  LINE_VIEWPORT_PANS,
   MAP_PAN_MAX,
   MAP_PAN_STEP,
+  MONITOR_HEIGHT,
   MONITOR_WIDTH,
+  getLineMapPanMax,
+  getLineMapPanStops,
   getTrainItamaStatusValue,
   getTrainReadinessDisplayValue,
   getTrainReadinessMode,
@@ -73,45 +78,31 @@ import {
   getSignalEquipmentLabel,
   getSignalRouteLabels,
 } from './screens/line-map/lineMapRouteState'
-import {
-  MANUAL_TRAIN_ROUTE_STEP_DURATION_MS,
-  TRAIN_ROUTE_RENDER_STEPS,
-} from './screens/line-map/trainMovementRoutes'
-import {
-  applyManualTrainRouteStepState,
-  clearManualTrainRouteSegmentOverrides,
-  clearNormalisedManualTrainRouteStates,
-  createManualTrainRoutePlan,
-} from './screens/line-map/trainMovementState'
-import type { AllowedTrainMovementAuthority } from './screens/line-map/trainMovementState'
-import {
-  createSignalRouteSetOverrideSegments,
-  createSignalRouteUnsetOverrideSegments,
-  getSignalRouteTargetTrainForSession,
-  hasSignalRouteCommand,
-} from './screens/line-map/signalRouteCommands'
+import { TRAIN_ROUTE_RENDER_STEPS } from './screens/line-map/trainMovementRoutes'
+import { hasSignalRouteCommand } from './screens/line-map/signalRouteCommands'
 import {
   getTrainRouteStepFromTrainOccupancyOrLineMap,
 } from './screens/line-map/trainRoutePlaybackState'
 import { warnLineMapRouteValidationIssues } from './screens/line-map/routeValidation'
 import { clearTimetableGuideRouteState } from './screens/line-map/timetableRouteStateCleanup'
 import {
-  RT1_LAUNCH_ROUTE_LABEL,
-} from './screens/line-map/timetableLaunchHandoff'
-import {
   createTimetableRouteDiagnostics,
   createTimetableRouteDiagnosticsSummary,
 } from './screens/line-map/timetableDiagnostics'
 import LineMapMonitorDom from './screens/line-map/LineMapDom'
-import useLineMapRunOverrides from './screens/line-map/useLineMapRunOverrides'
-import useManualTrainRoutePlayback from './screens/line-map/useManualTrainRoutePlayback'
 import useTimetablePlaybackScheduler from './screens/line-map/useTimetablePlaybackScheduler'
 import AlarmsScreen from './screens/AlarmsScreen'
 import TimetableScreen from './screens/TimetableScreen'
-import { isManualDestinationSelection, isRt2DepotDestinationSelection } from './session-commands/lineMapCommands'
+import { isManualDestinationSelection } from './session-commands/lineMapCommands'
+import { getServerControlledTrainIds, isTrainMovingNow } from './training-scenarios/trainMovement'
+import { serverNowMs } from './serverTime'
 import type { PublicUser } from './accounts'
-import type { SessionActor, SessionCommand } from './session-commands/types'
-import { getWrongChoiceAlert, getWrongChoiceMode, parseWrongChoiceReason } from './training-scenarios/wrongChoiceAlerts'
+import { getMonitorCommandBlockedReason } from './session-commands/runGuards'
+import type { ItamaStep, SessionActor, SessionCommand } from './session-commands/types'
+import { UNAVAILABLE_REASON } from './commandResult'
+import type { CommandOutcome } from './commandResult'
+import { useCommandResult } from './useCommandResult'
+import { getWrongChoiceAlert, parseWrongChoiceReason } from './training-scenarios/wrongChoiceAlerts'
 import type { WrongChoiceAlert as WrongChoiceAlertLines } from './training-scenarios/wrongChoiceAlerts'
 import type { MonitorLaunchRequest, ScreenRegistration } from './sessionClient'
 import {
@@ -121,32 +112,39 @@ import {
 } from './sessionState'
 import { useOccSession } from './useOccSession'
 import type { DispatchSessionCommand, SimulateSession } from './useOccSession'
-import { getTimetableClockNow } from './timetableClockState'
-import {
-  getTrainingScenarioDefinition,
-  isActiveTrainingScenarioTargetTrain,
-} from './trainingScenarios'
+import { getTimetableClockNow, getTimetableClockSeconds } from './timetableClockState'
+import { getTrainingScenarioDefinition } from './trainingScenarios'
 import { isRecoveryScenarioKind, isTrainActionNeeded } from './training-scenarios/actionNeeded'
+import { isTimedLesson } from './training-scenarios/timedLesson'
 import {
   SCENARIO_SALOON_DOORS_OPEN_STATUS,
   areScenarioTrainSaloonDoorsClosing,
   areScenarioTrainSaloonDoorsOpen,
+  areTrainDoorsStandingOpen,
   getTrainDisplaySpeedKph,
 } from './components/train-control/scenarioTrainDisplay'
-import LoginPage, { AccessNotice } from './screens/LoginPage'
-import SignInPage from './screens/SignInPage'
+import LoginPage from './screens/LoginPage'
+import SignInPage, { AccessNotice, ChoosePasswordPage, WaitingPage } from './screens/SignInPage'
+import MonitorLock, { MonitorOverlay } from './components/MonitorLock'
+import { CONNECTING_TEXT, getMonitorOverlayVariant, getMonitorOverlayView, isMonitorOverlayShown } from './monitorLock'
+import type { MonitorName } from './monitorLock'
+import ConfirmDialog from './components/ConfirmDialog'
+import { isRunActive } from './session-commands/runGuards'
 import TrainingCoach from './components/TrainingCoach'
 import ScenarioMessagePrompt from './components/ScenarioMessagePrompt'
 import { useCommandFeedback } from './components/useCommandFeedback'
 import type { TrainingAid } from './trainingAids'
 import { exerciseApi } from './exerciseClient'
-import { getMonitorWindow } from './occMonitors'
+import { getWindowExercise, openMonitorWindow, releaseMonitorWindowName } from './occMonitors'
+import { getRunId } from './history'
 import { getSessionId } from './sessionCode'
+import { getRunWindowsKey } from './runWindows'
 import { useAuth } from './useAuth'
 import type {
   AppRoute,
   LineMapRuntimeState,
   OccSessionState,
+  TimetableClockState,
   RouteControlMode,
   RouteFleetStatus,
   TrainCommand,
@@ -167,13 +165,7 @@ if (import.meta.env.DEV) {
   warnLineMapRouteValidationIssues()
 }
 
-function isRt1LaunchToSkgAuthority(authority: AllowedTrainMovementAuthority) {
-  return authority.service === 'NB' && authority.routeLabels.includes(RT1_LAUNCH_ROUTE_LABEL)
-}
-
-function isActiveScenarioTargetTrain(session: OccSessionState, trainId: string) {
-  return isActiveTrainingScenarioTargetTrain(session, trainId)
-}
+const NO_ROUTE_CONTROL_MODES: Record<string, RouteControlMode> = {}
 
 function toManualArrivalDestination(selection: TrainTimeSelection | undefined) {
   if (!selection || !isManualDestinationSelection(selection)) {
@@ -192,26 +184,27 @@ type SignalMenuState = {
   y: number
 }
 
-function clampPan(value: number) {
-  return Math.min(MAP_PAN_MAX, Math.max(0, value))
+// viewWidth: the map units the window shows across (it fills the browser width).
+function clampPan(value: number, viewWidth: number) {
+  return Math.min(getLineMapPanMax(viewWidth), Math.max(0, value))
 }
 
-function snapLineMapPan(value: number) {
-  const clamped = clampPan(value)
+function snapLineMapPan(value: number, viewWidth: number) {
+  const clamped = clampPan(value, viewWidth)
+  const stops = getLineMapPanStops(viewWidth)
 
-  return LINE_VIEWPORT_PANS.reduce((closest, pan) => (
+  return stops.reduce((closest, pan) => (
     Math.abs(pan - clamped) < Math.abs(closest - clamped) ? pan : closest
-  ), LINE_VIEWPORT_PANS[0])
+  ), stops[0])
 }
 
 // The section view (as the pan arrows give) that shows world x nearest the middle.
-function lineMapPanShowing(x: number) {
-  const distance = (pan: number) => Math.abs(x - (clampPan(pan) + MONITOR_WIDTH / 2))
+function lineMapPanShowing(x: number, viewWidth: number) {
+  const stops = getLineMapPanStops(viewWidth)
+  const distance = (pan: number) => Math.abs(x - (pan + viewWidth / 2))
 
-  return clampPan(LINE_VIEWPORT_PANS.reduce((best, pan) => (distance(pan) < distance(best) ? pan : best), LINE_VIEWPORT_PANS[0]))
+  return stops.reduce((best, pan) => (distance(pan) < distance(best) ? pan : best), stops[0])
 }
-
-type TrainItamaDisplayStatus = ReturnType<typeof getTrainItamaStatusValue>
 
 function getCurrentRoute(): AppRoute {
   const path = window.location.pathname as AppRoute
@@ -247,8 +240,17 @@ const screenRegistrationByRoute: Partial<Record<AppRoute, ScreenRegistration>> =
 }
 
 const TRAINER_ROUTES = new Set<AppRoute>(['/ios', '/ios/modules', '/ios/scenarios', '/ios/assessment', '/report', '/admin'])
-// The console follows each exercise itself; the page-wide session connection is not used there.
-const CONSOLE_ROUTES = new Set<AppRoute>(['/ios', '/ios/modules', '/ios/scenarios', '/ios/assessment'])
+// Pages that show the live session and so need its event stream (OCC-20):
+// each stream holds one of the browser's six connections to the server.
+// The console follows each exercise itself, so it is not here.
+const SESSION_ROUTES = new Set<AppRoute>(['/screen/alarms', '/screen/line-map', '/screen/timetable', '/session/join', '/report'])
+// The monitors show only the server's session: until they have it their
+// overlay says so, and nothing on them can be clicked.
+const MONITOR_BY_ROUTE: Partial<Record<AppRoute, MonitorName>> = {
+  '/screen/alarms': 'ALARMS',
+  '/screen/line-map': 'LINE_MAP',
+  '/screen/timetable': 'TIMETABLE',
+}
 
 // ?session=<code or id>: the exercise a monitor or report shows. Without it a page
 // shows the signed-in trainee's own exercise, otherwise Exercise 1.
@@ -263,29 +265,56 @@ function getLocalActor(route: AppRoute): SessionActor {
   return TRAINER_ROUTES.has(route) ? { name: 'Trainer', role: 'trainer' } : LOCAL_TRAINEE
 }
 
+// Where a signed-in person lands: there is no start page in between (M5).
+function getHomeRoute(user: PublicUser): AppRoute {
+  return user.role === 'trainer' ? '/ios/modules' : '/session/join'
+}
+
+function getHomeLabel(user: PublicUser) {
+  return user.role === 'trainer' ? 'Go to Console' : 'Go to My session'
+}
+
 function App() {
   const [route, setRoute] = useState<AppRoute>(getCurrentRoute)
   const [sessionRef, setSessionRef] = useState(getRequestedSession)
   const auth = useAuth()
   const user = auth.state.status === 'signed-in' ? auth.state.user : null
-  const token = auth.state.status === 'signed-in' ? auth.state.token : null
+  // Until a required new password is chosen, the server answers nothing else.
+  const token = auth.state.status === 'signed-in' && !auth.state.user.mustChangePassword ? auth.state.token : null
   const getActor = useCallback((): SessionActor => (
     user ? { id: user.id, name: user.name, role: user.role } : getLocalActor(route)
   ), [route, user])
   const {
     claimSimulation,
+    closeScreen,
     dispatch,
-    isSimulationOwner,
+    linkLost,
     registerScreen,
     requestMonitorPeerLaunch,
     session,
     simulate,
     subscribeMonitorLaunch,
-  } = useOccSession(getActor, CONSOLE_ROUTES.has(route) ? null : token, auth.handleSignedOut, sessionRef)
+    synced,
+    unavailable,
+  } = useOccSession(getActor, SESSION_ROUTES.has(route) ? token : null, auth.handleSignedOut, sessionRef)
   // The trainee monitors send through this, so the Practice coach can say why an action was refused.
   const { clearFeedback, dispatch: monitorDispatch, feedback } = useCommandFeedback(dispatch)
   // Counted for the run report; sent past the feedback wrapper as it is not a trainee action.
   const recordAidUse = useCallback((aid: TrainingAid) => void dispatch({ aid, type: 'USE_TRAINING_AID' }), [dispatch])
+  // The overlay on a trainee's monitors (standby, pause, lost link, ended);
+  // a trainer opening a monitor gets none. The coach hides while it shows.
+  const monitorLocked = user?.role !== 'trainer' && isMonitorOverlayShown(session, linkLost)
+  const monitorLock = (monitor: MonitorName) => (
+    user?.role === 'trainer' ? null : <MonitorLock linkLost={linkLost} monitor={monitor} resultHref={user ? `/history?run=${encodeURIComponent(getRunId(getSessionId(session), session.sessionMeta.startedAt))}` : undefined} session={session} synced={synced} />
+  )
+  const trainingCoach = (monitor: MonitorName) => (
+    monitorLocked ? null : <TrainingCoach feedback={feedback} linkLost={linkLost} lockShown={user?.role !== 'trainer'} monitor={monitor} onAidUsed={recordAidUse} onDismissFeedback={clearFeedback} session={session} />
+  )
+  // A monitor still connecting: the same overlay, over nothing yet.
+  const monitorConnecting = (monitor: MonitorName) => (
+    <MonitorOverlay view={getMonitorOverlayView({ linkLost: false, session, synced: false, unavailable, variant: getMonitorOverlayVariant(monitor) })!} />
+  )
+  const routeMonitor = MONITOR_BY_ROUTE[route]
 
   useEffect(() => {
     const handlePopState = () => {
@@ -296,19 +325,48 @@ function App() {
     return () => window.removeEventListener('popstate', handlePopState)
   }, [])
 
+  // A tab that was a monitor gives up the monitor's window name on any other
+  // page, so opening that monitor never takes this tab over.
+  useEffect(() => {
+    releaseMonitorWindowName()
+  }, [route, sessionRef])
+
+  // The role this window last told the server it shows.
+  const registeredRoleRef = useRef<ScreenRegistration['role'] | null>(null)
+
   useEffect(() => {
     const registration = screenRegistrationByRoute[route]
+    const previousRole = registeredRoleRef.current
+
+    registeredRoleRef.current = registration?.role ?? null
+
+    // Leaving a monitor page (Exit, or another page in this window) closes
+    // that monitor at once (OCC-08), before this window shows another.
+    const closed = previousRole && previousRole !== registration?.role ? closeScreen() : Promise.resolve()
 
     if (!registration) {
       return undefined
     }
 
-    registerScreen(registration)
+    void closed.then(() => registerScreen(registration))
 
     const heartbeat = window.setInterval(() => registerScreen(registration), 15000)
 
     return () => window.clearInterval(heartbeat)
-  }, [registerScreen, route, token])
+  }, [closeScreen, registerScreen, route, token])
+
+  // Closing the window (or reloading it) closes its monitor at once.
+  useEffect(() => {
+    const handlePageHide = () => {
+      if (registeredRoleRef.current) {
+        void closeScreen()
+      }
+    }
+
+    window.addEventListener('pagehide', handlePageHide)
+
+    return () => window.removeEventListener('pagehide', handlePageHide)
+  }, [closeScreen])
 
   const navigate = (nextRoute: AppRoute, search = '') => {
     window.history.pushState(null, '', `${nextRoute}${search}`)
@@ -316,13 +374,70 @@ function App() {
     setSessionRef(getRequestedSession())
   }
 
+  // A monitor or the trainee page tells the server it is closed while the
+  // sign-in still works, then signs out (no refused request on the way out).
+  const signOutNow = () => {
+    const closing = registeredRoleRef.current ? closeScreen() : Promise.resolve()
+
+    registeredRoleRef.current = null
+    void closing.catch(() => undefined).then(() => {
+      void auth.signOut()
+      navigate('/')
+    })
+  }
+  // A trainee in a running or paused lesson is asked first (R10): signing out
+  // pauses the lesson and closes their monitors. Their exercise is this page's
+  // session on the trainee page, or asked of the server on My runs.
+  const [askSignOut, setAskSignOut] = useState(false)
   const signOut = () => {
-    void auth.signOut()
-    navigate('/')
+    if (user?.role !== 'trainee') {
+      signOutNow()
+      return
+    }
+
+    const inLesson = (current: OccSessionState) => isRunActive(current) && current.trainees.some((trainee) => trainee.email === user.id)
+
+    if (SESSION_ROUTES.has(route)) {
+      if (inLesson(session)) setAskSignOut(true)
+      else signOutNow()
+      return
+    }
+
+    void exerciseApi.mine()
+      .then(({ session: mine }) => (inLesson(mine) ? setAskSignOut(true) : signOutNow()))
+      .catch(() => signOutNow())
+  }
+  const signOutConfirm = askSignOut && user?.role === 'trainee' ? (
+    <ConfirmDialog
+      onCancel={() => setAskSignOut(false)}
+      request={{
+        confirmLabel: 'Sign out',
+        onConfirm: signOutNow,
+        text: 'The lesson pauses until you sign in again and open your monitors.',
+        title: 'Sign out during the lesson?',
+      }}
+    />
+  ) : null
+
+  const homeRoute = user ? getHomeRoute(user) : null
+  const atStart = route === '/' || route === '/login'
+
+  // "/" (a bookmark, or the address typed) opens the person's own page (M5):
+  // the route is set while rendering, so no blank page shows first...
+  if (homeRoute && atStart) {
+    setRoute(homeRoute)
   }
 
+  // ...and the address bar follows, without a step to go Back to.
+  useEffect(() => {
+    if (homeRoute && route === homeRoute && (window.location.pathname === '/' || window.location.pathname === '/login')) {
+      window.history.replaceState(null, '', `${homeRoute}${window.location.search}`)
+    }
+  }, [homeRoute, route])
+
+  // Checking the sign-in with the server: the page says so, never blank.
   if (auth.state.status === 'loading') {
-    return null
+    return routeMonitor ? monitorConnecting(routeMonitor) : <WaitingPage text={CONNECTING_TEXT} />
   }
 
   // Every page needs a signed-in account when there is a training server.
@@ -334,9 +449,12 @@ function App() {
         onRetry={auth.reload}
         onSetup={auth.setup}
         onSignIn={auth.signIn}
-        onSignedIn={(signedIn) => {
-          if (route === '/') {
-            navigate(signedIn.role === 'trainer' ? '/ios/modules' : '/session/join')
+        onSignedIn={(signedIn, firstRun) => {
+          // A new host: the admin goes on to add people (set-up step 2).
+          if (firstRun) {
+            navigate('/admin')
+          } else if (atStart) {
+            navigate(getHomeRoute(signedIn))
           }
         }}
         unreachable={auth.state.status === 'unreachable'}
@@ -344,22 +462,35 @@ function App() {
     )
   }
 
+  if (user?.mustChangePassword) {
+    return <ChoosePasswordPage onChange={auth.changePassword} onSignOut={signOut} />
+  }
+
+  // On its way to the person's own page (above).
+  if (user && atStart) {
+    return null
+  }
+
+  const accessNotice = (signedIn: PublicUser, text: string) => (
+    <AccessNotice homeLabel={getHomeLabel(signedIn)} onHome={() => navigate(getHomeRoute(signedIn))} onSignOut={signOut} text={text} user={signedIn} />
+  )
+
   if (user && TRAINER_ROUTES.has(route) && user.role !== 'trainer') {
-    return <AccessNotice onNavigate={navigate} onSignOut={signOut} text="The Trainer Console, reports and people are for trainers." user={user} />
+    return accessNotice(user, 'The Trainer Console, reports and people are for trainers.')
   }
 
   if (route === '/admin') {
     return user?.admin
-      ? <Suspense fallback={null}><PeopleScreen onNavigate={navigate} onSignedOut={auth.handleSignedOut} onSignOut={signOut} user={user} /></Suspense>
+      ? <Suspense fallback={null}><PeopleScreen onAccountChanged={auth.updateUser} onNavigate={navigate} onSignOut={signOut} user={user} /></Suspense>
       : user
-        ? <AccessNotice onNavigate={navigate} onSignOut={signOut} text="Only an admin trainer can manage people." user={user} />
-        : <LoginPage onNavigate={navigate} onSignOut={signOut} user={null} />
+        ? accessNotice(user, 'Only an admin trainer can manage people.')
+        : <LoginPage onNavigate={navigate} />
   }
 
   // History and progress need accounts; trainees see only their own (the server enforces it).
   if (route === '/history' || route === '/progress') {
     if (!user) {
-      return <LoginPage onNavigate={navigate} onSignOut={signOut} user={null} />
+      return <LoginPage onNavigate={navigate} />
     }
 
     return (
@@ -367,12 +498,17 @@ function App() {
         {route === '/history'
           ? <HistoryScreen onNavigate={navigate} onSignOut={signOut} user={user} />
           : <ProgressScreen onNavigate={navigate} onSignOut={signOut} user={user} />}
+        {signOutConfirm}
       </Suspense>
     )
   }
 
   if (route === '/session/join' && user?.role === 'trainer') {
-    return <AccessNotice onNavigate={navigate} onSignOut={signOut} text="Trainees join here with their own account. Sign out, then sign in as the trainee." user={user} />
+    return accessNotice(user, 'Trainees join here with their own account. Sign out, then sign in as the trainee.')
+  }
+
+  if (routeMonitor && !synced) {
+    return monitorConnecting(routeMonitor)
   }
 
   if (route === '/screen/line-map') {
@@ -383,13 +519,13 @@ function App() {
           requestMonitorPeerLaunch={requestMonitorPeerLaunch}
           claimSimulation={claimSimulation}
           dispatch={monitorDispatch}
-          isSimulationOwner={isSimulationOwner}
           session={session}
           simulate={simulate}
           subscribeMonitorLaunch={subscribeMonitorLaunch}
         />
         <ScenarioMessagePrompt dispatch={monitorDispatch} session={session} />
-        <TrainingCoach feedback={feedback} monitor="LINE_MAP" onAidUsed={recordAidUse} onDismissFeedback={clearFeedback} session={session} />
+        {trainingCoach('LINE_MAP')}
+        {monitorLock('LINE_MAP')}
       </OperatorNameContext.Provider>
     )
   }
@@ -398,7 +534,8 @@ function App() {
     return (
       <OperatorNameContext.Provider value={user?.id ?? ''}>
         <AlarmsScreen dispatch={monitorDispatch} onNavigate={navigate} session={session} />
-        <TrainingCoach feedback={feedback} monitor="ALARMS" onAidUsed={recordAidUse} onDismissFeedback={clearFeedback} session={session} />
+        {trainingCoach('ALARMS')}
+        {monitorLock('ALARMS')}
       </OperatorNameContext.Provider>
     )
   }
@@ -407,7 +544,8 @@ function App() {
     return (
       <OperatorNameContext.Provider value={user?.id ?? ''}>
         <TimetableScreen dispatch={monitorDispatch} onNavigate={navigate} session={session} />
-        <TrainingCoach feedback={feedback} monitor="TIMETABLE" onAidUsed={recordAidUse} onDismissFeedback={clearFeedback} session={session} />
+        {trainingCoach('TIMETABLE')}
+        {monitorLock('TIMETABLE')}
       </OperatorNameContext.Provider>
     )
   }
@@ -441,6 +579,7 @@ function App() {
           session={session}
           user={user ?? LOCAL_TRAINEE}
         />
+        {signOutConfirm}
       </Suspense>
     )
   }
@@ -453,32 +592,33 @@ function App() {
     )
   }
 
-  return <LoginPage onNavigate={navigate} onSignOut={signOut} user={user} />
+  return <LoginPage onNavigate={navigate} />
 }
 
 function LineMapScreen({
   claimSimulation,
   dispatch,
-  isSimulationOwner,
   onNavigate,
   requestMonitorPeerLaunch,
   session,
   simulate,
   subscribeMonitorLaunch,
 }: {
-  claimSimulation: (label: string, takeover?: boolean) => Promise<boolean>
+  claimSimulation: (label: string) => Promise<boolean>
   dispatch: DispatchSessionCommand
-  isSimulationOwner: boolean
   onNavigate: (route: AppRoute) => void
   requestMonitorPeerLaunch: () => string
   session: OccSessionState
   simulate: SimulateSession
   subscribeMonitorLaunch: (subscriber: (request: MonitorLaunchRequest) => void) => () => void
 }) {
+  useDocumentTitle('Monitor 02 Line Map')
+
   const [monitorLaunchStatus, setMonitorLaunchStatus] = useState('Peer monitors ready')
   const simulationOwner = session.sessionMeta.simulationOwner
 
-  // One Line Map per session runs the trains; a free clock is taken at once.
+  // One Line Map per session runs the timetable traffic; the server chooses
+  // which (the trainee's own during a run). A free one is offered at once.
   useEffect(() => {
     if (!simulationOwner) {
       void claimSimulation('Monitor 02 - Line Map')
@@ -489,26 +629,12 @@ function LineMapScreen({
 
   // Monitor 02 is the operator's main control screen, so it can launch the
   // peer monitor layout.
-  const exerciseNumber = session.sessionMeta.exercise ?? 1
   const sessionId = getSessionId(session)
   const openPeerMonitorWindows = useCallback((targets: MonitorLaunchRequest['targets']) => {
-    const blockedTargets: string[] = []
-
-    // A Line Map opened for one exercise (?session=) opens that exercise's windows.
-    const code = new URLSearchParams(window.location.search).get('session')
-    const exercise = code ? { code, number: exerciseNumber } : undefined
-
-    targets.forEach((target) => {
-      const config = getMonitorWindow(target, exercise)
-      const openedWindow = window.open(config.url, config.name)
-
-      if (!openedWindow) {
-        blockedTargets.push(target)
-        return
-      }
-
-      openedWindow.focus()
-    })
+    // A Line Map opened for one exercise (?session=) opens that exercise's
+    // windows; one already open is brought forward, not reloaded.
+    const exercise = getWindowExercise()
+    const blockedTargets = targets.filter((target) => !openMonitorWindow(target, exercise))
 
     if (blockedTargets.length) {
       setMonitorLaunchStatus('Tabs/Pop-ups blocked: use button')
@@ -516,7 +642,7 @@ function LineMapScreen({
     }
 
     setMonitorLaunchStatus('Alarms + Timetable opened')
-  }, [exerciseNumber])
+  }, [])
 
   const launchPeerMonitors = useCallback(() => {
     const launchId = requestMonitorPeerLaunch()
@@ -584,9 +710,7 @@ function LineMapScreen({
     >
       <MonitorCanvas
         dispatch={dispatch}
-        isSimulationOwner={isSimulationOwner}
         onNavigate={onNavigate}
-        onTakeSimulation={() => void claimSimulation('Monitor 02 - Line Map', true)}
         session={session}
         simulate={simulate}
       />
@@ -599,11 +723,13 @@ function ItamaStatusPanel({
   onClose,
   train,
 }: {
-  onAcknowledge: () => void
+  // Resolves with the server's answer.
+  onAcknowledge: () => Promise<CommandOutcome>
   onClose: () => void
   train: TrainState
 }) {
   const popupDrag = usePopupDrag()
+  const command = useCommandResult()
   const trainRef = `EMU/${train.id}/TRN/XXXXXXXX`
   const nearestPlatform = platformData.reduce((closest, platform) => (
     Math.abs(platform.x - train.x) < Math.abs(closest.x - train.x) ? platform : closest
@@ -628,7 +754,7 @@ function ItamaStatusPanel({
       <div className="line-map-popup-body">
         <div className="line-map-popup-side">
           {['Information', 'PTI Initialis...', 'Departure', 'Train Hold', 'Train Readiness Request', 'ITAMA AM/CAT Auto...'].map((label) => (
-            <button disabled={label.includes('PTI') || label.includes('ITAMA')} key={label} type="button">{label}</button>
+            <button disabled key={label} title={UNAVAILABLE_REASON} type="button">{label}</button>
           ))}
         </div>
         <div className="line-map-popup-main">
@@ -645,11 +771,11 @@ function ItamaStatusPanel({
           </div>
           <label className="line-map-popup-status">
             <span>Status</span>
-            <output>{statusText}<br />Command not confirmed</output>
+            <output>{command.result.state === 'idle' ? <>{statusText}<br />Command not confirmed</> : command.text}</output>
           </label>
           <div className="line-map-popup-actions">
-            <button type="button">Help</button>
-            <button type="button" onClick={onAcknowledge}>Apply</button>
+            <button disabled title={UNAVAILABLE_REASON} type="button">Help</button>
+            <button disabled={command.pending} type="button" onClick={() => void command.run('ITAMA status acknowledge', onAcknowledge)}>Apply</button>
             <button type="button" onClick={onClose}>Close</button>
           </div>
         </div>
@@ -671,10 +797,10 @@ type TrainControlSubDialog =
 // while one of those can change.
 const TRAIN_INSPECTOR_TICK_MS = 500
 
-function useTrainInspectorClock(train: TrainState, scenarioTrain: boolean) {
-  const movementKey = train.isMoving ? train.id : ''
+function useTrainInspectorClock(train: TrainState, scenarioTrain: boolean, timetableClock: TimetableClockState) {
+  const movementKey = isTrainMovingNow({ timetableClock }, train) ? train.id : ''
   const [clock, setClock] = useState({ movementKey: '', movingSince: 0, nowMs: 0 })
-  const doorsClosing = scenarioTrain && areScenarioTrainSaloonDoorsClosing(train, clock.nowMs)
+  const doorsClosing = scenarioTrain && areScenarioTrainSaloonDoorsClosing(train, getTimetableClockSeconds(timetableClock, clock.nowMs))
   const ticking = Boolean(movementKey) || doorsClosing
 
   useEffect(() => {
@@ -683,7 +809,7 @@ function useTrainInspectorClock(train: TrainState, scenarioTrain: boolean) {
     }
 
     const tick = () => {
-      const nowMs = Date.now()
+      const nowMs = serverNowMs()
 
       setClock((current) => (
         current.movementKey === movementKey
@@ -708,13 +834,18 @@ function useTrainInspectorClock(train: TrainState, scenarioTrain: boolean) {
   }
 }
 
+// The inspector's four ITAMA commands: Status label and server step.
+const ITAMA_COMMANDS = {
+  'itama-authorised-confirmation': { label: 'ITAMA authorised confirmation request', step: 'authorised' },
+  'itama-authorised-preparation': { label: 'ITAMA authorised preparation request', step: 'authorised-preparation' },
+  'itama-not-authorised-confirmation': { label: 'ITAMA not authorised confirmation request', step: 'not-authorised' },
+  'itama-not-authorised-preparation': { label: 'ITAMA not authorised preparation request', step: 'not-authorised-preparation' },
+} as const satisfies Record<string, { label: string; step: ItamaStep }>
+
 function TrainInspectorPanel({
   arrivalTimeSelection,
   onClose,
-  onConfirmItamaAuthorised,
-  onConfirmItamaAuthorisedPreparation,
-  onConfirmItamaNotAuthorised,
-  onConfirmItamaNotAuthorisedPreparation,
+  onConfirmItama,
   onConfirmArrivalTime,
   onConfirmDepartureTime,
   onConfirmDoorCommand,
@@ -725,26 +856,26 @@ function TrainInspectorPanel({
   onPageChange,
   page,
   scenarioTrain,
+  timetableClock,
   train,
 }: {
   arrivalTimeSelection?: TrainTimeSelection
   onClose: () => void
-  onConfirmItamaAuthorised: () => void
-  onConfirmItamaAuthorisedPreparation: () => void
-  onConfirmItamaNotAuthorised: () => void
-  onConfirmItamaNotAuthorisedPreparation: () => void
-  // Arrival, PTI and readiness return false for a refused wrong choice.
-  onConfirmArrivalTime: (selection: TrainTimeSelection) => boolean
-  onConfirmDepartureTime: (selection: TrainTimeSelection) => TrainDepartureCommandResult
-  onConfirmDoorCommand: (command: TrainDoorCommand) => void
-  onConfirmPti: (numbers: { scheduleNumber: string; trainNumber: string }) => boolean
-  onConfirmTrainHold: (detail: string) => void
-  onConfirmReadiness: (command: string) => boolean
+  // Each command resolves with the server's answer (commandResult.ts).
+  onConfirmItama: (step: ItamaStep) => Promise<CommandOutcome>
+  onConfirmArrivalTime: (selection: TrainTimeSelection) => Promise<CommandOutcome>
+  onConfirmDepartureTime: (selection: TrainTimeSelection) => Promise<CommandOutcome>
+  onConfirmDoorCommand: (command: TrainDoorCommand) => Promise<CommandOutcome>
+  onConfirmPti: (numbers: { scheduleNumber: string; trainNumber: string }) => Promise<CommandOutcome>
+  onConfirmTrainHold: (detail: string) => Promise<CommandOutcome>
+  onConfirmReadiness: (command: string) => Promise<CommandOutcome>
   onOpenDetails: () => void
   onPageChange: (page: InspectorPage) => void
   page: InspectorPage
   // The Train Launch / Withdrawal scenario train: its saloon doors follow the procedure.
   scenarioTrain: boolean
+  // The session's clock: the doors close on lesson time.
+  timetableClock: TimetableClockState
   train: TrainState
 }) {
   const popupDrag = usePopupDrag()
@@ -758,36 +889,19 @@ function TrainInspectorPanel({
   ))
   const currentDirection = getTrainServiceDirectionLabel(train)
   const baseReadinessMode = getTrainReadinessMode(train)
-  const baseItamaStatus = getTrainItamaStatusValue(train)
-  const baseItamaAuthorisedPreparationConfirmed = train.itamaAuthorisedPreparationConfirmed === true
-  const baseItamaNotAuthorisedPreparationConfirmed = train.itamaNotAuthorisedPreparationConfirmed === true
+  // What the server last confirmed (with this window's own command shown at
+  // once while it is on its way): nothing here is kept on this screen alone.
+  const itamaStatus = getTrainItamaStatusValue(train)
+  const isItamaAuthorisedPreparationConfirmed = train.itamaAuthorisedPreparationConfirmed === true
+  const isItamaNotAuthorisedPreparationConfirmed = train.itamaNotAuthorisedPreparationConfirmed === true
   const [readinessSelection, setReadinessSelection] = useState<{
     baseMode: TrainReadinessMode
     trainId: string
     value: string
   } | null>(null)
   const [doorRequest, setDoorRequest] = useState('')
-  const [brakeResetRequest, setBrakeResetRequest] = useState('')
-  const [controlSelections, setControlSelections] = useState<Record<string, string>>({})
-  const [readinessModeOverride, setReadinessModeOverride] = useState<{
-    baseMode: TrainReadinessMode
-    mode: TrainReadinessMode
-    trainId: string
-  } | null>(null)
-  const [statusMessage, setStatusMessage] = useState('')
+  const [statusNote, setStatusNote] = useState('')
   const [activeTrainControlDialog, setActiveTrainControlDialog] = useState<TrainControlSubDialog | null>(null)
-  const [displayedItamaStatusOverride, setDisplayedItamaStatusOverride] = useState<{
-    baseStatus: TrainItamaDisplayStatus
-    trainId: string
-    value: TrainItamaDisplayStatus
-  } | null>(null)
-  const [itamaPreparationOverride, setItamaPreparationOverride] = useState<{
-    authorisedConfirmed: boolean
-    baseAuthorisedConfirmed: boolean
-    baseNotAuthorisedConfirmed: boolean
-    notAuthorisedConfirmed: boolean
-    trainId: string
-  } | null>(null)
   const inspectorScrollRef = useRef<HTMLDivElement>(null)
   const [inspectorScroll, setInspectorScroll] = useState({
     clientHeight: 1,
@@ -809,67 +923,52 @@ function TrainInspectorPanel({
       | 'readiness-command'
     doorCommand?: TrainDoorCommand
   } | null>(null)
-  const activeReadinessModeOverride = readinessModeOverride?.trainId === train.id
-    && readinessModeOverride.baseMode === baseReadinessMode
-    ? readinessModeOverride.mode
-    : null
+  const command = useCommandResult()
   const activeReadinessSelection = readinessSelection?.trainId === train.id
     && readinessSelection.baseMode === baseReadinessMode
     ? readinessSelection.value
     : null
-  const effectiveReadinessMode = activeReadinessModeOverride ?? baseReadinessMode
   const readiness = activeReadinessSelection ?? ''
-  const readinessInfoValue = getTrainReadinessDisplayValue({ readinessMode: effectiveReadinessMode })
-  const activeItamaStatusOverride = displayedItamaStatusOverride?.trainId === train.id
-    && displayedItamaStatusOverride.baseStatus === baseItamaStatus
-    ? displayedItamaStatusOverride.value
-    : null
-  const activeItamaPreparationOverride = itamaPreparationOverride?.trainId === train.id
-    && itamaPreparationOverride.baseAuthorisedConfirmed === baseItamaAuthorisedPreparationConfirmed
-    && itamaPreparationOverride.baseNotAuthorisedConfirmed === baseItamaNotAuthorisedPreparationConfirmed
-    ? itamaPreparationOverride
-    : null
-  const itamaStatus = activeItamaStatusOverride ?? baseItamaStatus
+  const readinessInfoValue = getTrainReadinessDisplayValue({ readinessMode: baseReadinessMode })
   const isItamaGranted = itamaStatus === 'GRANTED'
   const isAuthorisedCommandSideAvailable = !isItamaGranted
   const isNotAuthorisedCommandSideAvailable = isItamaGranted
-  const isItamaAuthorisedPreparationConfirmed = activeItamaPreparationOverride?.authorisedConfirmed
-    ?? baseItamaAuthorisedPreparationConfirmed
-  const isItamaNotAuthorisedPreparationConfirmed = activeItamaPreparationOverride?.notAuthorisedConfirmed
-    ?? baseItamaNotAuthorisedPreparationConfirmed
+  // One command at a time: the next waits for the server's answer.
+  const commandPending = command.pending
   const canRequestItamaAuthorisedPreparation = isAuthorisedCommandSideAvailable
-    && !isItamaAuthorisedPreparationConfirmed
+    && !isItamaAuthorisedPreparationConfirmed && !commandPending
   const canRequestItamaAuthorisedConfirmation = isAuthorisedCommandSideAvailable
-    && isItamaAuthorisedPreparationConfirmed
+    && isItamaAuthorisedPreparationConfirmed && !commandPending
   const canRequestItamaNotAuthorisedPreparation = isNotAuthorisedCommandSideAvailable
-    && !isItamaNotAuthorisedPreparationConfirmed
+    && !isItamaNotAuthorisedPreparationConfirmed && !commandPending
   const canRequestItamaNotAuthorisedConfirmation = isNotAuthorisedCommandSideAvailable
-    && isItamaNotAuthorisedPreparationConfirmed
+    && isItamaNotAuthorisedPreparationConfirmed && !commandPending
   const doorFailureState = getTrainDoorFailureState(train)
   const doorFaultActive = getTrainDoorFaultDisplayValue(doorFailureState) === 'YES'
-  const { nowMs, movingForMs } = useTrainInspectorClock(train, scenarioTrain)
-  const scenarioDoorsOpen = scenarioTrain && !doorFaultActive && areScenarioTrainSaloonDoorsOpen(train, nowMs)
+  const { nowMs, movingForMs } = useTrainInspectorClock(train, scenarioTrain, timetableClock)
+  const scenarioDoorsOpen = scenarioTrain && !doorFaultActive && areScenarioTrainSaloonDoorsOpen(train, getTimetableClockSeconds(timetableClock, nowMs || serverNowMs()))
   const doorSummaryStatus = scenarioDoorsOpen
     ? SCENARIO_SALOON_DOORS_OPEN_STATUS
     : getTrainDoorSummaryStatus(doorFailureState)
   const doorIsolationStatus = getTrainDoorIsolationStatus(doorFailureState)
 
-  const recordStatus = (message: string) => setStatusMessage(message)
+  // The Status field: the last command's answer, or what was just selected.
+  const showStatus = (message: string) => {
+    command.reset()
+    setStatusNote(message)
+  }
+  const statusMessage = command.result.state === 'idle' ? statusNote : command.text
+
+  // Sends one command through the shared handler: Pending, then the server's
+  // answer. Resolves with that answer, so a dialog closes only on acceptance.
+  const runCommand = (label: string, send: () => Promise<CommandOutcome>) => command.run(label, send)
 
   const closeTrainControlDialog = () => setActiveTrainControlDialog(null)
 
   const openTrainControlDialog = (dialog: TrainControlSubDialog, status: string) => {
     setConfirmationCommand(null)
     setActiveTrainControlDialog(dialog)
-    setStatusMessage(status)
-  }
-
-  const updateControlSelection = (key: string, label: string, nextValue: string) => {
-    setControlSelections((current) => ({
-      ...current,
-      [key]: nextValue,
-    }))
-    setStatusMessage(`${label}${nextValue ? ` ${nextValue}` : ''} selected`)
+    showStatus(status)
   }
 
   const openTrainTimeDialog = (kind: 'arrival' | 'departure') => {
@@ -910,7 +1009,7 @@ function TrainInspectorPanel({
       scrollWidth: Math.max(1, scrollArea.scrollWidth),
       top: scrollArea.scrollTop,
     })
-  }, [])
+  }, [setInspectorScroll])
 
   const setInspectorScrollPosition = useCallback(
     (axis: 'vertical' | 'horizontal', nextValue: number) => {
@@ -1006,8 +1105,10 @@ function TrainInspectorPanel({
     }
 
     if (!getAllowedTrainDoorCommands(doorFailureState).includes(doorCommand)) {
+      // Refused here, nothing sent: the request shows the last confirmed state.
+      setDoorRequest('')
       setConfirmationCommand(null)
-      setStatusMessage(getTrainDoorCommandRejectionMessage(doorFailureState, doorCommand))
+      showStatus(getTrainDoorCommandRejectionMessage(doorFailureState, doorCommand))
       return
     }
 
@@ -1026,14 +1127,14 @@ function TrainInspectorPanel({
       value: nextReadiness,
     })
 
-    const command = nextReadiness.toUpperCase()
+    const readinessCommand = nextReadiness.toUpperCase()
 
     setConfirmationCommand({
       attribute: 'Train Readiness Request',
-      command,
+      command: readinessCommand,
       kind: 'readiness-command',
     })
-    setStatusMessage(`Train readiness request ${command} selected`)
+    showStatus(`Train readiness request ${readinessCommand} selected`)
   }
 
   const cancelCommand = () => {
@@ -1044,99 +1145,48 @@ function TrainInspectorPanel({
     setConfirmationCommand(null)
   }
 
+  // Confirm closes the confirmation at once (no second send); the Status
+  // field shows Pending, then the server's answer. On a refusal the screen
+  // keeps what the server last confirmed.
   const confirmCommand = () => {
-    if (!confirmationCommand) {
+    const pending = confirmationCommand
+
+    if (!pending || command.pending) {
       return
     }
 
-    if (confirmationCommand.kind === 'itama-authorised-preparation') {
-      onConfirmItamaAuthorisedPreparation()
-      setItamaPreparationOverride({
-        authorisedConfirmed: true,
-        baseAuthorisedConfirmed: baseItamaAuthorisedPreparationConfirmed,
-        baseNotAuthorisedConfirmed: baseItamaNotAuthorisedPreparationConfirmed,
-        notAuthorisedConfirmed: false,
-        trainId: train.id,
-      })
-      setStatusMessage('ITAMA authorised preparation request\nCommand successful')
-    }
+    setConfirmationCommand(null)
 
-    if (confirmationCommand.kind === 'itama-authorised-confirmation') {
-      onConfirmItamaAuthorised()
-      setDisplayedItamaStatusOverride({
-        baseStatus: baseItamaStatus,
-        trainId: train.id,
-        value: 'GRANTED',
-      })
-      setItamaPreparationOverride({
-        authorisedConfirmed: false,
-        baseAuthorisedConfirmed: baseItamaAuthorisedPreparationConfirmed,
-        baseNotAuthorisedConfirmed: baseItamaNotAuthorisedPreparationConfirmed,
-        notAuthorisedConfirmed: false,
-        trainId: train.id,
-      })
-      setStatusMessage('ITAMA authorised confirmation request\nCommand successful')
-    }
+    if (pending.kind === 'door-command') {
+      const doorCommand = pending.doorCommand
 
-    if (confirmationCommand.kind === 'itama-not-authorised-preparation') {
-      onConfirmItamaNotAuthorisedPreparation()
-      setItamaPreparationOverride({
-        authorisedConfirmed: false,
-        baseAuthorisedConfirmed: baseItamaAuthorisedPreparationConfirmed,
-        baseNotAuthorisedConfirmed: baseItamaNotAuthorisedPreparationConfirmed,
-        notAuthorisedConfirmed: true,
-        trainId: train.id,
-      })
-      setStatusMessage('ITAMA not authorised preparation request\nCommand successful')
-    }
-
-    if (confirmationCommand.kind === 'itama-not-authorised-confirmation') {
-      onConfirmItamaNotAuthorised()
-      setDisplayedItamaStatusOverride({
-        baseStatus: baseItamaStatus,
-        trainId: train.id,
-        value: 'NOT GRANTED',
-      })
-      setItamaPreparationOverride({
-        authorisedConfirmed: false,
-        baseAuthorisedConfirmed: baseItamaAuthorisedPreparationConfirmed,
-        baseNotAuthorisedConfirmed: baseItamaNotAuthorisedPreparationConfirmed,
-        notAuthorisedConfirmed: false,
-        trainId: train.id,
-      })
-      setStatusMessage('ITAMA not authorised confirmation request\nCommand successful')
-    }
-
-    if (confirmationCommand.kind === 'door-command' && confirmationCommand.doorCommand) {
-      onConfirmDoorCommand(confirmationCommand.doorCommand)
-      setStatusMessage(getTrainDoorCommandStatusMessage(confirmationCommand.doorCommand))
-    }
-
-    if (confirmationCommand.kind === 'readiness-command') {
-      const confirmedReadinessMode = getTrainReadinessModeFromCommand(confirmationCommand.command)
-
-      setReadinessSelection(null)
-
-      if (!onConfirmReadiness(confirmationCommand.command)) {
-        setConfirmationCommand(null)
-        return
+      if (doorCommand) {
+        void runCommand(`${getTrainDoorCommandLabel(doorCommand)} request`, () => onConfirmDoorCommand(doorCommand)).then((outcome) => {
+          if (!outcome.accepted) {
+            setDoorRequest('')
+          }
+        })
       }
 
-      setReadinessModeOverride({
-        baseMode: baseReadinessMode,
-        mode: confirmedReadinessMode,
-        trainId: train.id,
-      })
-      setStatusMessage(`Train readiness request ${confirmationCommand.command}\nCommand successful`)
+      return
     }
 
-    setConfirmationCommand(null)
+    if (pending.kind === 'readiness-command') {
+      setReadinessSelection(null)
+      void runCommand(`Train readiness request ${pending.command}`, () => onConfirmReadiness(pending.command))
+      return
+    }
+
+    const itama = ITAMA_COMMANDS[pending.kind]
+
+    void runCommand(itama.label, () => onConfirmItama(itama.step))
   }
 
-  const selectedArrivalParts = arrivalTimeSelection?.command.split(' - ') ?? []
-  const selectedArrivalTime = selectedArrivalParts[1] ?? '08:40:18'
-  const selectedArrivalPlatform = arrivalTimeSelection?.platformSiding ?? `${nearestPlatform.code}${currentDirection === 'NB' ? 'N' : 'S'}`
-  const departurePlatform = `${nearestPlatform.code}${currentDirection === 'NB' ? 'S' : 'N'}`
+  // OCC-11: location from the rail the train occupies, the planned destination
+  // from the issued Arrival Time, times from events; empty when unknown.
+  const stationaryPlatform = getTrainStationaryPlatform(train)
+  const plannedArrivalPlatform = arrivalTimeSelection?.platformSiding ?? stationaryPlatform
+  const departurePlatform = getTrainDeparturePlatform(train)
   const trainHoldStatus = train.status === 'HOLD' ? 'REQUESTED' : 'RELEASED'
   const trainHoldValue = train.status === 'HOLD' ? 'APPLIED' : 'NOT APPLIED'
   const trainSpeed = String(getTrainDisplaySpeedKph(train.isMoving, movingForMs))
@@ -1171,14 +1221,14 @@ function TrainInspectorPanel({
     { label: 'Train Driving Mode Status', value: 'AM' },
     { label: 'Destination number, given by ATC', value: '1' },
     { label: 'Departure platform/siding name', value: departurePlatform },
-    { label: 'Departure time', value: '08:38:15' },
-    { label: 'Platform/siding name where train is stationary', value: selectedArrivalPlatform },
-    { label: 'Arrival time', value: selectedArrivalTime },
+    { label: 'Departure time', value: getTrainDepartureTime(train) },
+    { label: 'Platform/siding name where train is stationary', value: stationaryPlatform },
+    { label: 'Arrival time', value: getTrainPlannedArrivalTime(arrivalTimeSelection) },
     { label: 'Crew number, given by ATC', value: '0' },
     { label: 'Train Stalled in Interstation', value: 'NOT STALLED' },
     { label: 'Skip/stop platform/siding name', value: '' },
     { label: 'Train Skip Stop', value: 'NO' },
-    { label: 'Platform/siding name for train hold', value: selectedArrivalPlatform },
+    { label: 'Platform/siding name for train hold', value: plannedArrivalPlatform },
     { label: 'Active Cab Auto-Test Status', value: 'NORMAL' },
     { label: 'Opposite Cab Auto-Test Status', value: 'NORMAL' },
     { label: 'On-board Communication Failure with C751A', value: 'NORMAL' },
@@ -1189,19 +1239,14 @@ function TrainInspectorPanel({
     { label: 'Train Wash Mode Status', tone: 'blue', value: '' },
   ]
 
-  const renderControlDropdown = (key: string, label: string, options: readonly string[]) => (
-    <ScadaDropdown
-      id={`train-control-${key}`}
-      onChange={(value) => updateControlSelection(key, label, value)}
-      options={options}
-      value={controlSelections[key] ?? ''}
-    />
+  // Commands the simulator does not run: on screen as on SCADA, disabled,
+  // with the reason on hover (OCC-12). Nothing here reports success.
+  const renderControlDropdown = (key: string, options: readonly string[]) => (
+    <ScadaDropdown disabled id={`train-control-${key}`} onChange={() => undefined} options={options} value="" />
   )
 
-  const renderControlOkButton = (label: string, disabled = false) => (
-    <Win98HtmlButton disabled={disabled} onClick={() => recordStatus(`${label}\nCommand successful`)}>
-      OK
-    </Win98HtmlButton>
+  const renderControlOkButton = () => (
+    <Win98HtmlButton disabled title={UNAVAILABLE_REASON}>OK</Win98HtmlButton>
   )
   const trainTimeDialogKind = activeTrainControlDialog === 'arrival-time'
     ? 'arrival'
@@ -1262,7 +1307,7 @@ function TrainInspectorPanel({
                         <ScadaDropdown
                           id="train-readiness-request"
                           onChange={handleReadinessChange}
-                          options={['Asleep', 'Depot movement', 'Mainline service', 'Mainline off service', 'HV isolated']}
+                          options={['Mainline service', 'Mainline off service']}
                           value={readiness}
                         />
                       </InspectorCommandRow>
@@ -1306,69 +1351,61 @@ function TrainInspectorPanel({
                           value={doorRequest}
                         />
                       </InspectorCommandRow>
-                      <InspectorCommandRow label="Emergency Brake Reset Request">
-                        <ScadaDropdown
-                          id="brake-reset-request"
-                          onChange={(value) => {
-                            setBrakeResetRequest(value)
-                            recordStatus('Emergency brake reset selected')
-                          }}
-                          options={['', 'Reset', 'Cancel reset']}
-                          value={brakeResetRequest}
-                        />
+                      <InspectorCommandRow disabled label="Emergency Brake Reset Request" title={UNAVAILABLE_REASON}>
+                        {renderControlDropdown('brake-reset-request', ['', 'Reset', 'Cancel reset'])}
                       </InspectorCommandRow>
-                      <InspectorCommandRow label="Trainborne ATC Reset Request">
-                        {renderControlOkButton('Trainborne ATC reset request')}
+                      <InspectorCommandRow disabled label="Trainborne ATC Reset Request" title={UNAVAILABLE_REASON}>
+                        {renderControlOkButton()}
                       </InspectorCommandRow>
-                      <InspectorCommandRow label="Trainborne ATC Changeover Request">
-                        {renderControlOkButton('Trainborne ATC changeover request')}
+                      <InspectorCommandRow disabled label="Trainborne ATC Changeover Request" title={UNAVAILABLE_REASON}>
+                        {renderControlOkButton()}
                       </InspectorCommandRow>
-                      <InspectorCommandRow label="Creep Mode Request">
-                        {renderControlDropdown('creep-mode', 'Creep mode request', ['', 'Train stop', 'Creep forward', 'Creep reverse'])}
+                      <InspectorCommandRow disabled label="Creep Mode Request" title={UNAVAILABLE_REASON}>
+                        {renderControlDropdown('creep-mode', ['', 'Train stop', 'Creep forward', 'Creep reverse'])}
                       </InspectorCommandRow>
-                      <InspectorCommandRow label="Wash Request">
-                        {renderControlDropdown('wash-request', 'Wash request', ['', 'Wash on', 'Wash off'])}
+                      <InspectorCommandRow disabled label="Wash Request" title={UNAVAILABLE_REASON}>
+                        {renderControlDropdown('wash-request', ['', 'Wash on', 'Wash off'])}
                       </InspectorCommandRow>
                       <InspectorCommandSection label="ROLLING STOCK" />
-                      <InspectorCommandRow label="Reset Propulsion Equipment Isolation">
-                        {renderControlOkButton('Reset propulsion equipment isolation')}
+                      <InspectorCommandRow disabled label="Reset Propulsion Equipment Isolation" title={UNAVAILABLE_REASON}>
+                        {renderControlOkButton()}
                       </InspectorCommandRow>
-                      <InspectorCommandRow label="Reset Aux Con Equip (751C/851E) / Battery Charger Isolation">
-                        {renderControlOkButton('Reset aux con equipment isolation')}
+                      <InspectorCommandRow disabled label="Reset Aux Con Equip (751C/851E) / Battery Charger Isolation" title={UNAVAILABLE_REASON}>
+                        {renderControlOkButton()}
                       </InspectorCommandRow>
-                      <InspectorCommandRow label="Reset Battery Isolation">
-                        {renderControlOkButton('Reset battery isolation')}
+                      <InspectorCommandRow disabled label="Reset Battery Isolation" title={UNAVAILABLE_REASON}>
+                        {renderControlOkButton()}
                       </InspectorCommandRow>
-                      <InspectorCommandRow label="Reset of 2 Pantographs (General Auto Drop)">
-                        {renderControlOkButton('Reset of 2 pantographs')}
+                      <InspectorCommandRow disabled label="Reset of 2 Pantographs (General Auto Drop)" title={UNAVAILABLE_REASON}>
+                        {renderControlOkButton()}
                       </InspectorCommandRow>
-                      <InspectorCommandRow label="Reset of 1 Pantograph (Partial Auto Drop)">
-                        {renderControlOkButton('Reset of 1 pantograph')}
+                      <InspectorCommandRow disabled label="Reset of 1 Pantograph (Partial Auto Drop)" title={UNAVAILABLE_REASON}>
+                        {renderControlOkButton()}
                       </InspectorCommandRow>
-                      <InspectorCommandRow label="Set Damper Position">
-                        {renderControlDropdown('damper-position', 'Set damper position', ['', 'Open', 'Close', 'Auto'])}
+                      <InspectorCommandRow disabled label="Set Damper Position" title={UNAVAILABLE_REASON}>
+                        {renderControlDropdown('damper-position', ['', 'Open', 'Close', 'Auto'])}
                       </InspectorCommandRow>
-                      <InspectorCommandRow label="Odd Exit Light">
-                        {renderControlDropdown('odd-exit-light', 'Odd exit light', ['', 'On', 'Off'])}
+                      <InspectorCommandRow disabled label="Odd Exit Light" title={UNAVAILABLE_REASON}>
+                        {renderControlDropdown('odd-exit-light', ['', 'On', 'Off'])}
                       </InspectorCommandRow>
-                      <InspectorCommandRow label="Even Exit Light">
-                        {renderControlDropdown('even-exit-light', 'Even exit light', ['', 'On', 'Off'])}
+                      <InspectorCommandRow disabled label="Even Exit Light" title={UNAVAILABLE_REASON}>
+                        {renderControlDropdown('even-exit-light', ['', 'On', 'Off'])}
                       </InspectorCommandRow>
-                      <InspectorCommandRow label="Parking Brake">
-                        {renderControlDropdown('parking-brake', 'Parking brake', ['', 'Apply', 'Release'])}
+                      <InspectorCommandRow disabled label="Parking Brake" title={UNAVAILABLE_REASON}>
+                        {renderControlDropdown('parking-brake', ['', 'Apply', 'Release'])}
                       </InspectorCommandRow>
-                      <InspectorCommandRow disabled label="ATI Measurement Session">
-                        {renderControlDropdown('ati-measurement-session', 'ATI measurement session', [''])}
+                      <InspectorCommandRow disabled label="ATI Measurement Session" title={UNAVAILABLE_REASON}>
+                        {renderControlDropdown('ati-measurement-session', [''])}
                       </InspectorCommandRow>
-                      <InspectorCommandRow disabled label="ATI THMS-HC Measurement Session On">
-                        {renderControlOkButton('ATI THMS-HC measurement session', true)}
+                      <InspectorCommandRow disabled label="ATI THMS-HC Measurement Session On" title={UNAVAILABLE_REASON}>
+                        {renderControlOkButton()}
                       </InspectorCommandRow>
-                      <InspectorCommandRow disabled label="ATI THMS-RC Measurement Session On">
-                        {renderControlOkButton('ATI THMS-RC measurement session', true)}
+                      <InspectorCommandRow disabled label="ATI THMS-RC Measurement Session On" title={UNAVAILABLE_REASON}>
+                        {renderControlOkButton()}
                       </InspectorCommandRow>
                       <InspectorCommandSection label="MAINTENANCE" />
-                      <InspectorCommandRow disabled label="Download MA Table">
-                        {renderControlOkButton('Download MA table', true)}
+                      <InspectorCommandRow disabled label="Download MA Table" title={UNAVAILABLE_REASON}>
+                        {renderControlOkButton()}
                       </InspectorCommandRow>
                     </div>
                   </div>
@@ -1379,7 +1416,7 @@ function TrainInspectorPanel({
             {page === 'tag' ? (
               <div className="train-inspector-page train-inspector-page--tag">
                 <p>No active tag applied for Train {trainNumber}.</p>
-                <Win98HtmlButton onClick={() => recordStatus('Tag page selected')}>Tag</Win98HtmlButton>
+                <Win98HtmlButton disabled title={UNAVAILABLE_REASON}>Tag</Win98HtmlButton>
               </div>
             ) : null}
           </div>
@@ -1406,7 +1443,7 @@ function TrainInspectorPanel({
         </fieldset>
 
         <div className="train-inspector-actions">
-          <Win98HtmlButton onClick={() => recordStatus('Help selected')}>Help</Win98HtmlButton>
+          <Win98HtmlButton disabled title={UNAVAILABLE_REASON}>Help</Win98HtmlButton>
           <span />
           <Win98HtmlButton onClick={onOpenDetails}>Details...</Win98HtmlButton>
           <Win98HtmlButton onClick={onClose}>Close</Win98HtmlButton>
@@ -1434,7 +1471,7 @@ function TrainInspectorPanel({
             </div>
           </fieldset>
           <div className="train-command-confirmation__actions">
-            <Win98HtmlButton onClick={() => recordStatus('Help selected')}>Help</Win98HtmlButton>
+            <Win98HtmlButton disabled title={UNAVAILABLE_REASON}>Help</Win98HtmlButton>
             <span />
             <Win98HtmlButton onClick={confirmCommand}>Confirm</Win98HtmlButton>
             <Win98HtmlButton onClick={cancelCommand}>Cancel</Win98HtmlButton>
@@ -1446,15 +1483,9 @@ function TrainInspectorPanel({
         <TrainTimeDialog
           key={`${train.id}-${trainTimeDialogKind}`}
           kind={trainTimeDialogKind}
-          onApply={(message, selection) => {
-            if (selection.kind === 'arrival' && !onConfirmArrivalTime(selection)) {
-              return false
-            }
-
-            setStatusMessage(message)
-            return true
-          }}
-          onConfirmDeparture={onConfirmDepartureTime}
+          onApply={(label, selection) => runCommand(label, () => (
+            selection.kind === 'arrival' ? onConfirmArrivalTime(selection) : onConfirmDepartureTime(selection)
+          ))}
           onClose={closeTrainControlDialog}
           train={train}
         />
@@ -1463,14 +1494,7 @@ function TrainInspectorPanel({
       {activeTrainControlDialog === 'pti' ? (
         <PtiInitialisationDialog
           key={`${train.id}-pti`}
-          onApply={(message, numbers) => {
-            if (!onConfirmPti(numbers)) {
-              return false
-            }
-
-            setStatusMessage(message)
-            return true
-          }}
+          onApply={(label, numbers) => runCommand(label, () => onConfirmPti(numbers))}
           onClose={closeTrainControlDialog}
           train={train}
         />
@@ -1481,7 +1505,6 @@ function TrainInspectorPanel({
           currentDirection={currentDirection}
           defaultStation={nearestPlatform.code}
           key={`${train.id}-${nearestPlatform.code}-${currentDirection}`}
-          onApply={(message) => setStatusMessage(message)}
           onClose={closeTrainControlDialog}
           train={train}
         />
@@ -1491,13 +1514,7 @@ function TrainInspectorPanel({
         <TrainHoldDialog
           currentDirection={currentDirection}
           key={`${train.id}-${currentDirection}-train-hold`}
-          onApply={(message) => {
-            setStatusMessage(message)
-
-            if (message.startsWith('Train hold request')) {
-              onConfirmTrainHold(message.split('\n')[0])
-            }
-          }}
+          onApply={(label) => runCommand(label, () => onConfirmTrainHold(label))}
           onClose={closeTrainControlDialog}
           train={train}
         />
@@ -1508,7 +1525,6 @@ function TrainInspectorPanel({
           currentDirection={currentDirection}
           defaultStation={nearestPlatform.code}
           key={`${train.id}-${nearestPlatform.code}-${currentDirection}-skip-stop`}
-          onApply={(message) => setStatusMessage(message)}
           onClose={closeTrainControlDialog}
           train={train}
         />
@@ -1517,28 +1533,135 @@ function TrainInspectorPanel({
   )
 }
 
-// Monitor 02. Operator actions are commands to the server; train movement
-// (the simulation) is reported with simulate().
+type MonitorWindowId = 'auxiliary' | 'comms' | 'define-route' | 'inspector' | 'itama' | 'scada-command'
+
+// Context menus sit above every window; windows stack by when they were
+// opened or last clicked.
+const MONITOR_WINDOW_BASE_Z = 20
+const MONITOR_MENU_Z = 200
+
+// One Monitor 02 window in its own layer (OCC-07). A new window comes to the
+// top and takes focus; clicking a window brings it back to the top. With a
+// scale, the layer matches the map's own scaled 1275 x 1019 surface, so a
+// window sits where it did on the map.
+function MonitorWindowFrame({
+  children,
+  id,
+  menu = false,
+  onRaise,
+  order = 0,
+  scale,
+}: {
+  children: ReactNode
+  id?: MonitorWindowId
+  menu?: boolean
+  onRaise?: (id: MonitorWindowId) => void
+  order?: number
+  scale?: number
+}) {
+  const frameRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (id && onRaise) {
+      onRaise(id)
+    }
+
+    if (!menu) {
+      frameRef.current?.focus({ preventScroll: true })
+    }
+  }, [id, menu, onRaise])
+
+  return (
+    <div
+      className={`monitor-window-frame${scale === undefined ? '' : ' monitor-window-frame--scaled'}`}
+      data-window={id ?? 'menu'}
+      onPointerDownCapture={id && onRaise ? () => onRaise(id) : undefined}
+      ref={frameRef}
+      style={{
+        zIndex: menu ? MONITOR_MENU_Z : MONITOR_WINDOW_BASE_Z + order,
+        ...(scale === undefined ? {} : { '--line-map-scale': String(scale) }),
+      } as CSSProperties}
+      tabIndex={-1}
+    >
+      {children}
+    </div>
+  )
+}
+
+// The map's scale on this screen, as the line map works it out (canvas height
+// over the 1019 px monitor), and how many map units it shows across, for the
+// window layers.
+function useMonitorScale() {
+  const canvasRef = useRef<HTMLDivElement>(null)
+  const [scale, setScale] = useState(1)
+  const [viewWidth, setViewWidth] = useState(MONITOR_WIDTH)
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+
+    if (!canvas) {
+      return undefined
+    }
+
+    const update = () => {
+      const nextScale = canvas.clientHeight / MONITOR_HEIGHT || 1
+
+      setScale(nextScale)
+      setViewWidth(Math.max(MONITOR_WIDTH, canvas.clientWidth / nextScale))
+    }
+
+    update()
+
+    if (typeof ResizeObserver === 'undefined') {
+      return undefined
+    }
+
+    const observer = new ResizeObserver(update)
+
+    observer.observe(canvas)
+
+    return () => observer.disconnect()
+  }, [])
+
+  return { canvasRef, scale, viewWidth }
+}
+
+// Monitor 02. Operator actions, departures included, are commands to the
+// server, which runs every commanded move; the timetable traffic is reported
+// with simulate(). The map draws the session as it is: it keeps no copy.
+// Trains standing with their doors open, for the platform door bars. Ticks
+// only while scenario doors are about to close by themselves.
+function useTrainsWithDoorsOpen(trains: readonly TrainState[], timetableClock: TimetableClockState) {
+  const [nowMs, setNowMs] = useState(() => serverNowMs())
+  const lessonSeconds = getTimetableClockSeconds(timetableClock, nowMs)
+  const doorsClosing = trains.some((train) => areScenarioTrainSaloonDoorsClosing(train, lessonSeconds))
+
+  useEffect(() => {
+    if (!doorsClosing) {
+      return undefined
+    }
+
+    const intervalId = window.setInterval(() => setNowMs(serverNowMs()), TRAIN_INSPECTOR_TICK_MS)
+
+    return () => window.clearInterval(intervalId)
+  }, [doorsClosing])
+
+  return useMemo(() => new Set(
+    trains.filter((train) => areTrainDoorsStandingOpen(train, lessonSeconds)).map((train) => train.id),
+  ), [lessonSeconds, trains])
+}
+
 function MonitorCanvas({
   dispatch,
-  isSimulationOwner,
   onNavigate,
-  onTakeSimulation,
   session,
   simulate,
 }: {
   dispatch: DispatchSessionCommand
-  isSimulationOwner: boolean
   onNavigate: (route: AppRoute) => void
-  onTakeSimulation: () => void
   session: OccSessionState
   simulate: SimulateSession
 }) {
-  const sessionRef = useRef(session)
-
-  useEffect(() => {
-    sessionRef.current = session
-  }, [session])
 
   const [panX, setPanX] = useState<number>(DEFAULT_LINE_MAP_PAN)
   const [inspectorPanel, setInspectorPanel] = useState<{ page: InspectorPage; trainId: string } | null>(null)
@@ -1551,23 +1674,41 @@ function MonitorCanvas({
   const [trainMenu, setTrainMenu] = useState<{ trainId: string; x: number; y: number } | null>(null)
   const [commsChannel, setCommsChannel] = useState<CommsChannel | null>(null)
   const [wrongChoiceAlert, setWrongChoiceAlert] = useState<WrongChoiceAlertLines | null>(null)
+  // Window stacking, oldest first (OCC-07).
+  const [windowOrder, setWindowOrder] = useState<MonitorWindowId[]>([])
+  const raiseWindow = useCallback((id: MonitorWindowId) => {
+    setWindowOrder((current) => (current[current.length - 1] === id ? current : [...current.filter((item) => item !== id), id]))
+  }, [])
+  const getWindowOrder = (id: MonitorWindowId) => Math.max(0, windowOrder.indexOf(id))
+  const { canvasRef, scale: monitorScale, viewWidth: monitorViewWidth } = useMonitorScale()
+  // A new lesson (load, Retry, Stop, reset or another trainee) closes this
+  // screen's windows, menus and pending confirmations; Pause keeps them (OCC-06).
+  const runWindowsKey = getRunWindowsKey(session)
+  const [shownRunWindowsKey, setShownRunWindowsKey] = useState(runWindowsKey)
+
+  if (shownRunWindowsKey !== runWindowsKey) {
+    setShownRunWindowsKey(runWindowsKey)
+    setInspectorPanel(null)
+    setAuxiliaryPanel(null)
+    setItamaTrainId('')
+    setPendingCommand(null)
+    setDefineRouteSignal(null)
+    setSignalMenu(null)
+    setTrainMenu(null)
+    setCommsChannel(null)
+    setWrongChoiceAlert(null)
+  }
   const callLog = useMemo(() => getCommsLog(session.evidenceLog), [session.evidenceLog])
-  const {
-    lineMapRouteSegmentOverrides,
-    routeControlModes,
-    setLineMapRouteSegmentOverrides,
-    setManualMovementTrainIds,
-    setRouteControlModes,
-    setTrainArrivalDestinations,
-    setTrainItamaStatusOverrides,
-    setTrainReadinessModeOverrides,
-    timetableBlockedTrainIds,
-    trainArrivalDestinations,
-    trainItamaStatusOverrides,
-    trainReadinessModeOverrides,
-  } = useLineMapRunOverrides(session)
+  const routeControlModes = session.routeControlModes ?? NO_ROUTE_CONTROL_MODES
+  const trainArrivalDestinations = useMemo(() => Object.fromEntries(session.trains.flatMap((train) => (
+    train.arrivalDestination ? [[train.id, train.arrivalDestination] as const] : []
+  ))), [session.trains])
+  // Trains the server runs: the timetable traffic leaves them alone.
+  const serverControlledKey = [...getServerControlledTrainIds(session)].sort().join(',')
+  const timetableBlockedTrainIds = useMemo(() => new Set(serverControlledKey ? serverControlledKey.split(',') : []), [serverControlledKey])
   const panAnimationRef = useRef<number | null>(null)
   const panTargetRef = useRef<number>(DEFAULT_LINE_MAP_PAN)
+  const viewWidthRef = useRef<number>(MONITOR_WIDTH)
   const panValueRef = useRef<number>(DEFAULT_LINE_MAP_PAN)
   const dragRef = useRef<{ startX: number; startPan: number } | null>(null)
 
@@ -1576,29 +1717,9 @@ function MonitorCanvas({
     getTimetablePlaybackTrainIdSet(session.trains),
   ), [session.lineMap, session.trains])
   const renderedTrains = session.trains.map((train) => {
-    const itamaStatus = trainItamaStatusOverrides[train.id]
-    const readinessMode = trainReadinessModeOverrides[train.id]
     const routeStep = getTrainRouteStepFromTrainOccupancyOrLineMap(sessionLineMap, train, TRAIN_ROUTE_RENDER_STEPS)
-    const routePinnedTrain = routeStep
-      ? {
-          ...train,
-          x: routeStep.point.x,
-          y: routeStep.point.y,
-        }
-      : train
 
-    return itamaStatus || readinessMode
-      ? {
-          ...routePinnedTrain,
-          ...(itamaStatus
-            ? {
-                itamaGranted: itamaStatus === 'GRANTED',
-                itamaStatus,
-              }
-            : {}),
-          ...(readinessMode ? { readinessMode } : {}),
-        }
-      : routePinnedTrain
+    return routeStep ? { ...train, x: routeStep.point.x, y: routeStep.point.y } : train
   })
   const selectedTrain = renderedTrains.find((train) => train.id === session.selectedTrainId)
   const routeAutomationSummary = useMemo(() => createRouteAutomationSummary(routeControlModes), [routeControlModes])
@@ -1607,15 +1728,7 @@ function MonitorCanvas({
   const itamaTrain = itamaTrainId ? renderedTrains.find((train) => train.id === itamaTrainId) : undefined
   const menuTrain = trainMenu ? renderedTrains.find((train) => train.id === trainMenu.trainId) : undefined
   const trainOccupancyRouteSegments = createTrainOccupancyRouteSegmentStates(renderedTrains, sessionLineMap)
-  const renderedRouteSegments = useMemo(() => ({
-    ...lineMapRouteSegmentOverrides,
-    ...sessionLineMap.routeSegments,
-  }), [lineMapRouteSegmentOverrides, sessionLineMap.routeSegments])
-
-  const renderedLineMap: LineMapRuntimeState = useMemo(() => ({
-    ...sessionLineMap,
-    routeSegments: renderedRouteSegments,
-  }), [renderedRouteSegments, sessionLineMap])
+  const renderedLineMap: LineMapRuntimeState = sessionLineMap
   const effectiveLineMapSession = useMemo<OccSessionState>(() => ({
     ...session,
     lineMap: renderedLineMap,
@@ -1673,15 +1786,11 @@ function MonitorCanvas({
     }
   }, [])
 
-  const {
-    cancel: cancelManualTrainRoutePlayback,
-    cancelAll: cancelTrainRouteAnimation,
-    start: startManualTrainRoutePlayback,
-  } = useManualTrainRoutePlayback()
   const timetableDiagnosticsNow = useTimetablePlaybackScheduler({
     blockedTrainIds: timetableBlockedTrainIds,
-    cancelTrainRouteAnimation,
-    routeControlModes,
+    // In a timed lesson (launch or withdrawal) the timetable keeps running
+    // after the trainee puts SKG or PGC in OCCM (that SOP step is not undone).
+    routeControlModes: isTimedLesson(session) ? NO_ROUTE_CONTROL_MODES : routeControlModes,
     session: effectiveLineMapSession,
     updateSession: simulate,
   })
@@ -1696,7 +1805,7 @@ function MonitorCanvas({
   )
 
   const setPanImmediate = useCallback((value: number) => {
-    const nextPan = clampPan(value)
+    const nextPan = clampPan(value, viewWidthRef.current)
 
     cancelPanAnimation()
     panTargetRef.current = nextPan
@@ -1709,28 +1818,31 @@ function MonitorCanvas({
   }, [setPanImmediate])
 
   const panBy = useCallback((distance: number) => {
-    const currentPan = snapLineMapPan(panTargetRef.current)
-    const currentIndex = LINE_VIEWPORT_PANS.indexOf(currentPan as (typeof LINE_VIEWPORT_PANS)[number])
+    const stops = getLineMapPanStops(viewWidthRef.current)
+    const currentIndex = stops.indexOf(snapLineMapPan(panTargetRef.current, viewWidthRef.current))
     const nextIndex = Math.min(
-      LINE_VIEWPORT_PANS.length - 1,
+      stops.length - 1,
       Math.max(0, currentIndex + (distance >= 0 ? 1 : -1)),
     )
 
-    setPanImmediate(LINE_VIEWPORT_PANS[nextIndex])
+    setPanImmediate(stops[nextIndex])
   }, [setPanImmediate])
 
+  // A wider window shows more of the line, so it pans less far.
+  const setLineMapViewWidth = useCallback((viewWidth: number) => {
+    viewWidthRef.current = viewWidth
+
+    if (panTargetRef.current > getLineMapPanMax(viewWidth)) {
+      setPanImmediate(panTargetRef.current)
+    }
+  }, [setPanImmediate])
+
+  // Kept in the session (Launch step 6, Withdrawal steps 6 and 8).
   const setRouteControlMode = useCallback((panelCode: string, mode: RouteControlMode) => {
-    setRouteControlModes((current) => (
-      current[panelCode] === mode
-        ? current
-        : {
-            ...current,
-            [panelCode]: mode,
-          }
-    ))
-    // The session records the command (Launch step 6, Withdrawal steps 6 and 8).
-    void dispatch({ mode, panelCode, type: 'SET_ROUTE_MODE' })
-  }, [dispatch, setRouteControlModes])
+    if (routeControlModes[panelCode] !== mode) {
+      void dispatch({ mode, panelCode, type: 'SET_ROUTE_MODE' })
+    }
+  }, [dispatch, routeControlModes])
 
   const showItamaForTrain = (trainId: string) => {
     setInspectorPanel(null)
@@ -1746,6 +1858,7 @@ function MonitorCanvas({
     setItamaTrainId('')
     setPendingCommand(null)
     setInspectorPanel({ trainId, page })
+    raiseWindow('inspector')
     void dispatch({ page, trainId, type: 'SELECT_TRAIN', view: 'inspector' })
   }
 
@@ -1758,167 +1871,61 @@ function MonitorCanvas({
     void dispatch({ trainId, type: 'OPEN_TRAIN_VIEW', view })
   }
 
-  const confirmInspectorItamaAuthorisedPreparation = (trainId: string) => {
-    void dispatch({ step: 'authorised-preparation', trainId, type: 'ITAMA_CONFIRM' })
-  }
-
-  const confirmInspectorItamaAuthorised = (trainId: string) => {
-    setTrainItamaStatusOverrides((current) => ({
-      ...current,
-      [trainId]: 'GRANTED',
-    }))
-    void dispatch({ step: 'authorised', trainId, type: 'ITAMA_CONFIRM' })
-  }
-
-  const confirmInspectorItamaNotAuthorisedPreparation = (trainId: string) => {
-    void dispatch({ step: 'not-authorised-preparation', trainId, type: 'ITAMA_CONFIRM' })
-  }
-
-  const confirmInspectorItamaNotAuthorised = (trainId: string) => {
-    setTrainItamaStatusOverrides((current) => ({
-      ...current,
-      [trainId]: 'NOT_GRANTED',
-    }))
-    void dispatch({ step: 'not-authorised', trainId, type: 'ITAMA_CONFIRM' })
-  }
-
   // Readiness, PTI, Arrival Time and Route Set in Launch / Withdrawal: a wrong
   // choice shows its alert at once (training-scenarios/wrongChoiceAlerts.ts).
-  // The server still decides and records it. Returns false when it is refused,
-  // so the screen shows nothing of it.
-  const dispatchCheckedChoice = (command: SessionCommand) => {
+  // The server still decides and records it; the screen shows its answer.
+  const dispatchCheckedChoice = async (command: SessionCommand): Promise<CommandOutcome> => {
     const alert = getWrongChoiceAlert(session, command)
 
     if (alert) {
       setWrongChoiceAlert(alert)
     }
 
-    void dispatch(command).then((outcome) => {
-      const refusal = alert || outcome.accepted ? null : parseWrongChoiceReason(outcome.reason)
+    const outcome = await dispatch(command)
+    const refusal = alert || outcome.accepted ? null : parseWrongChoiceReason(outcome.reason)
 
-      if (refusal) {
-        setWrongChoiceAlert(refusal)
-      }
-    })
-
-    return !alert || getWrongChoiceMode() === 'allow'
-  }
-
-  const confirmInspectorReadiness = (trainId: string, command: string) => {
-    const applied = dispatchCheckedChoice({ command, trainId, type: 'TRAIN_READINESS' })
-
-    if (applied) {
-      setTrainReadinessModeOverrides((current) => ({
-        ...current,
-        [trainId]: getTrainReadinessModeFromCommand(command),
-      }))
+    if (refusal) {
+      setWrongChoiceAlert(refusal)
     }
 
-    return applied
+    return outcome
   }
 
-  const confirmInspectorDoorCommand = (trainId: string, command: TrainDoorCommand) => {
-    void dispatch({ command, trainId, type: 'TRAIN_DOOR_COMMAND' })
+  // The server checks the departure and runs the move
+  // (training-scenarios/trainMovement.ts); the answer comes back here.
+  // A departure runs to the Arrival Time set before, or to a station and
+  // platform given with it: with neither, nothing is sent (OCC-04).
+  const departTrain = async (train: TrainState, selection: TrainTimeSelection): Promise<CommandOutcome> => {
+    const storedArrivalDestination = trainArrivalDestinations[train.id]
+    const hasStoredDestination = Boolean(storedArrivalDestination?.station.trim() && storedArrivalDestination.platformSiding.trim())
+    const hasSelectedDestination = Boolean(selection.station.trim() && selection.platformSiding.trim())
+
+    if (!hasStoredDestination && !hasSelectedDestination) {
+      return { accepted: false, reason: DEPARTURE_DESTINATION_REQUIRED_REASON }
+    }
+
+    const manualDestination = toManualArrivalDestination(storedArrivalDestination)
+      ?? toManualArrivalDestination(selection)
+    const scenarioArrivalDestination = manualDestination ?? selection
+
+    // A manual destination given with the departure counts as declaring
+    // it; the server keeps it on the train before the departure. The
+    // departure is sent only once that is accepted.
+    const destination = await dispatch({
+      direction: getTrainMarkerDirectionForTimeSelection(manualDestination ?? selection, train.direction),
+      fromDeparture: true,
+      platformSiding: scenarioArrivalDestination.platformSiding,
+      station: scenarioArrivalDestination.station,
+      trainId: train.id,
+      type: 'ARRIVAL_DESTINATION',
+    })
+
+    if (!destination.accepted) {
+      return destination
+    }
+
+    return dispatch({ trainId: train.id, type: 'TRAIN_DEPARTURE' })
   }
-
-  const confirmInspectorTrainHold = (trainId: string, detail: string) => {
-    void dispatch({ detail, trainId, type: 'TRAIN_HOLD' })
-  }
-
-  const animateTrainDepartureRoute = useCallback((
-    trainId: string,
-    arrivalDestinationsOverride?: Record<string, TrainTimeSelection>,
-  ): TrainDepartureCommandResult => {
-    const activeArrivalDestination = arrivalDestinationsOverride?.[trainId] ?? trainArrivalDestinations[trainId]
-    const isDepotWithdrawalLeg = isRt2DepotDestinationSelection(activeArrivalDestination)
-    const plan = createManualTrainRoutePlan({
-      arrivalDestinations: arrivalDestinationsOverride ?? trainArrivalDestinations,
-      lineMap: renderedLineMap,
-      routeControlModes,
-      trainId,
-      trains: renderedTrains,
-    })
-
-    if (!plan.allowed) {
-      void dispatch({ text: plan.reason, tone: 'warning', type: 'SHOW_NOTICE' })
-      return { accepted: false, message: plan.reason }
-    }
-
-    // Moving a train is simulation, which runs on one Line Map window only.
-    if (!isSimulationOwner) {
-      return { accepted: false, message: 'This Line Map is view only. Use Take control to move trains from here.' }
-    }
-
-    cancelManualTrainRoutePlayback(trainId)
-    setManualMovementTrainIds((current) => ({
-      ...current,
-      [trainId]: true,
-    }))
-    setLineMapRouteSegmentOverrides((current) => {
-      return clearManualTrainRouteSegmentOverrides(current, plan.authority)
-    })
-
-    const { authority, currentStepIndex, lastStepIndex } = plan
-    const shouldHandoffLaunchToTimetable = isRt1LaunchToSkgAuthority(authority)
-
-    simulate((current) => applyManualTrainRouteStepState(current, trainId, authority, currentStepIndex))
-    void dispatch({ routeLabel: authority.routeLabel, trainId, type: 'TRAIN_DEPARTURE' })
-
-    const setTrainAtRouteStep = (stepIndex: number) => {
-      simulate((current) => applyManualTrainRouteStepState(current, trainId, authority, stepIndex))
-
-      // Launch step 13: R655_617 normalised on this map too (a Fleet route stays set).
-      if (stepIndex >= lastStepIndex && shouldHandoffLaunchToTimetable) {
-        setLineMapRouteSegmentOverrides((current) => (
-          clearNormalisedManualTrainRouteStates(current, authority, sessionRef.current.routeFleetStatuses)
-        ))
-      }
-
-      if (stepIndex >= lastStepIndex && isActiveScenarioTargetTrain(sessionRef.current, trainId)) {
-        void dispatch({
-          depotLeg: isDepotWithdrawalLeg,
-          launchHandoff: shouldHandoffLaunchToTimetable,
-          routeLabel: authority.routeLabel,
-          trainId,
-          type: 'MANUAL_ROUTE_COMPLETED',
-        })
-      }
-    }
-
-    startManualTrainRoutePlayback({
-      currentStepIndex,
-      lastStepIndex,
-      onComplete: () => {
-        if (!shouldHandoffLaunchToTimetable) {
-          return
-        }
-
-        setManualMovementTrainIds((current) => {
-          if (!current[trainId]) {
-            return current
-          }
-
-          const next = { ...current }
-          delete next[trainId]
-          return next
-        })
-        setTrainArrivalDestinations((current) => {
-          if (!current[trainId]) {
-            return current
-          }
-
-          const next = { ...current }
-          delete next[trainId]
-          return next
-        })
-      },
-      onStep: setTrainAtRouteStep,
-      stepDurationMs: MANUAL_TRAIN_ROUTE_STEP_DURATION_MS,
-      trainId,
-    })
-
-    return { accepted: true }
-  }, [cancelManualTrainRoutePlayback, dispatch, isSimulationOwner, renderedLineMap, renderedTrains, routeControlModes, setLineMapRouteSegmentOverrides, setManualMovementTrainIds, setTrainArrivalDestinations, simulate, startManualTrainRoutePlayback, trainArrivalDestinations])
 
   const openTrainContextMenu = (trainId: string, x: number, y: number) => {
     setInspectorPanel(null)
@@ -1956,28 +1963,20 @@ function MonitorCanvas({
     void dispatch({ text: `${getSignalEquipmentLabel(signal)} route definition opened.`, tone: 'info', type: 'SHOW_NOTICE' })
   }
 
-  const setRouteFromSignal = (signal: LineMapSignalData, routeLabel: string) => {
+  const setRouteFromSignal = (signal: LineMapSignalData, routeLabel: string): Promise<CommandOutcome> => {
     if (!hasSignalRouteCommand(signal, routeLabel)) {
-      return
+      return Promise.resolve({ accepted: false, reason: 'Route command unavailable' })
     }
 
-    const routeOwner = getSignalRouteTargetTrainForSession(session) ?? { id: '' }
-
-    if (!dispatchCheckedChoice({ routeLabel, set: true, signalLabel: signal.label, type: 'SIGNAL_ROUTE' })) {
-      return
-    }
-
-    // Shown at once on this map; the server's route state follows.
-    setLineMapRouteSegmentOverrides((current) => createSignalRouteSetOverrideSegments(current, signal, routeLabel, routeOwner))
+    return dispatchCheckedChoice({ routeLabel, set: true, signalLabel: signal.label, type: 'SIGNAL_ROUTE' })
   }
 
-  const unsetRouteFromSignal = (signal: LineMapSignalData, routeLabel: string) => {
+  const unsetRouteFromSignal = (signal: LineMapSignalData, routeLabel: string): Promise<CommandOutcome> => {
     if (!hasSignalRouteCommand(signal, routeLabel)) {
-      return
+      return Promise.resolve({ accepted: false, reason: 'Route command unavailable' })
     }
 
-    setLineMapRouteSegmentOverrides((current) => createSignalRouteUnsetOverrideSegments(current, signal, routeLabel))
-    void dispatch({ routeLabel, set: false, signalLabel: signal.label, type: 'SIGNAL_ROUTE' })
+    return dispatch({ routeLabel, set: false, signalLabel: signal.label, type: 'SIGNAL_ROUTE' })
   }
 
   // Station panel commands (route, dispatch, hold) go to the train at that station.
@@ -1997,14 +1996,14 @@ function MonitorCanvas({
   }
 
   // The server checks the train is still at the station (and refuses if none is).
-  const applyTrainCommand = (pending: { command: TrainCommand; station: string; trainId?: string }) => {
-    void dispatch({ command: pending.command, station: pending.station, trainId: pending.trainId, type: 'SCADA_TRAIN_COMMAND' })
-  }
+  const applyTrainCommand = (pending: { command: TrainCommand; station: string; trainId?: string }) => (
+    dispatch({ command: pending.command, station: pending.station, trainId: pending.trainId, type: 'SCADA_TRAIN_COMMAND' })
+  )
 
   const getSvgUnitsPerPixel = (event: ReactPointerEvent<HTMLDivElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect()
 
-    return MONITOR_WIDTH / bounds.width
+    return MONITOR_HEIGHT / bounds.height
   }
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -2055,8 +2054,7 @@ function MonitorCanvas({
 
   useEffect(() => () => {
     cancelPanAnimation()
-    cancelTrainRouteAnimation()
-  }, [cancelPanAnimation, cancelTrainRouteAnimation])
+  }, [cancelPanAnimation])
 
   useEffect(() => {
     const handleDocumentPointerDown = (event: PointerEvent) => {
@@ -2083,7 +2081,7 @@ function MonitorCanvas({
       const { x } = (event as CustomEvent<LineMapPanRequest>).detail
 
       if (Number.isFinite(x)) {
-        panTo(lineMapPanShowing(x))
+        panTo(lineMapPanShowing(x, viewWidthRef.current))
       }
     }
 
@@ -2125,20 +2123,20 @@ function MonitorCanvas({
   const heldTrainIds = useMemo(() => new Set(
     session.timetableRows.filter((row) => row.state.startsWith('H')).map((row) => row.train),
   ), [session.timetableRows])
+  const doorsOpenTrainIds = useTrainsWithDoorsOpen(session.trains, session.timetableClock)
 
   return (
-    <div className="occ-monitor-canvas">
-      {!isSimulationOwner && (
-        <div className="line-map-view-only" data-testid="line-map-view-only" role="status">
-          <span>View only: trains run on another Line Map window.</span>
-          <button type="button" onClick={onTakeSimulation}>Take control</button>
-        </div>
-      )}
+    <div
+      className="occ-monitor-canvas"
+      ref={canvasRef}
+      style={{ '--line-map-view-width': `${monitorViewWidth}px` } as CSSProperties}
+    >
       <LineMapMonitorDom
         alarmBannerRows={getAlarmBannerRows(session.alarmSummaryRows)}
         alarmNotAcknowledged={alarmNotAcknowledged}
         alarmTotal={alarmTotal}
         callLog={callLog}
+        doorsOpenTrainIds={doorsOpenTrainIds}
         heldTrainIds={heldTrainIds}
         lineMap={renderedLineMap}
         psdFaultPlatform={session.scenarioMode === 'RUNNING'
@@ -2158,6 +2156,7 @@ function MonitorCanvas({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerEnd}
         onSetRouteControlMode={setRouteControlMode}
+        onViewWidthChange={setLineMapViewWidth}
         onWheel={(event) => {
           const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.shiftKey ? event.deltaY : 0
 
@@ -2169,199 +2168,148 @@ function MonitorCanvas({
         panX={panX}
         routeAutomationStatus={`${routeAutomationSummary.text} | ${timetableRouteDiagnosticsSummary.text}`}
         routeControlModes={routeControlModes}
+        routeFleetStatuses={session.routeFleetStatuses}
         selectedTrain={selectedTrain}
         selectedTrainId={session.selectedTrainId}
         trainOccupancyRouteSegments={trainOccupancyRouteSegments}
         trains={renderedTrains}
-      >
-        {commsChannel && (
-          <CommsDialog
-            channel={commsChannel}
-            onClose={() => setCommsChannel(null)}
-            onSend={(request) => void dispatch({ request, type: 'LOG_CALL' })}
-            selectedTrainId={session.selectedTrainId}
-            trainIds={session.trains.map((train) => train.id)}
-          />
-        )}
-        {trainMenu && menuTrain && (
-          <TrainContextMenu
-            onClose={() => setTrainMenu(null)}
-            onOpenAuxiliary={(view) => openTrainAuxiliary(menuTrain.id, view)}
-            onOpenInspector={(page) => openTrainInspector(menuTrain.id, page)}
-            train={menuTrain}
-            x={trainMenu.x}
-            y={trainMenu.y}
-          />
-        )}
-        {signalMenu && (
-          <SignalContextMenu
-            onClose={() => setSignalMenu(null)}
-            onDefineRoute={() => openSignalDefineRoute(signalMenu.signal)}
-            onOpenDetails={() => {
-              setSignalMenu(null)
-              if (selectedTrain) {
-                openTrainAuxiliary(selectedTrain.id, 'details')
-              }
+      />
+      {/* Each window in its own layer: the newest, or the last one clicked, is
+          on top and takes focus (OCC-07). Line Map windows keep the map's scale. */}
+      {inspectorPanel && inspectorTrain && (
+        <MonitorWindowFrame id="inspector" onRaise={raiseWindow} order={getWindowOrder('inspector')}>
+          <TrainInspectorPanel
+            arrivalTimeSelection={trainArrivalDestinations[inspectorTrain.id]}
+            onClose={() => setInspectorPanel(null)}
+            onConfirmItama={(step) => dispatch({ step, trainId: inspectorTrain.id, type: 'ITAMA_CONFIRM' })}
+            onConfirmArrivalTime={(selection) => {
+              const scenarioArrivalDestination = toManualArrivalDestination(selection) ?? selection
+
+              return dispatchCheckedChoice({
+                direction: getTrainMarkerDirectionForTimeSelection(scenarioArrivalDestination, inspectorTrain.direction),
+                platformSiding: scenarioArrivalDestination.platformSiding,
+                station: scenarioArrivalDestination.station,
+                trainId: inspectorTrain.id,
+                type: 'ARRIVAL_DESTINATION',
+              })
             }}
-            onOpenInspector={() => {
-              setSignalMenu(null)
-              if (selectedTrain) {
-                openTrainInspector(selectedTrain.id, 'information')
-              }
-            }}
-            routeAvailable={getSignalRouteLabels(signalMenu.signal).length > 0}
-            title={getSignalEquipmentLabel(signalMenu.signal)}
-            x={signalMenu.x}
-            y={signalMenu.y}
+            onConfirmDepartureTime={(selection) => departTrain(inspectorTrain, selection)}
+            onConfirmDoorCommand={(command) => dispatch({ command, trainId: inspectorTrain.id, type: 'TRAIN_DOOR_COMMAND' })}
+            onConfirmPti={({ scheduleNumber, trainNumber }) => (
+              dispatchCheckedChoice({ scheduleNumber, trainId: inspectorTrain.id, trainNumber, type: 'PTI_INITIALISATION' })
+            )}
+            onConfirmTrainHold={(detail) => dispatch({ detail, trainId: inspectorTrain.id, type: 'TRAIN_HOLD' })}
+            onConfirmReadiness={(command) => dispatchCheckedChoice({ command, trainId: inspectorTrain.id, type: 'TRAIN_READINESS' })}
+            onOpenDetails={() => showItamaForTrain(inspectorTrain.id)}
+            onPageChange={(page) => setInspectorPanel({ ...inspectorPanel, page })}
+            page={inspectorPanel.page}
+            scenarioTrain={
+              isRecoveryScenarioKind(getTrainingScenarioDefinition(session.activeScenario.id).kind)
+              && session.activeScenario.targetTrainId === inspectorTrain.id
+            }
+            timetableClock={session.timetableClock}
+            train={inspectorTrain}
           />
-        )}
-        {defineRouteSignal && (
-          <SignalRouteDefinitionWindow
-            equipmentLabel={getSignalEquipmentLabel(defineRouteSignal)}
-            key={defineRouteSignal.label}
-            onClose={() => setDefineRouteSignal(null)}
-            onSetFleetStatus={(routeLabel, fleetStatus) => {
-              void dispatch({
+        </MonitorWindowFrame>
+      )}
+      {defineRouteSignal && (
+        <MonitorWindowFrame id="define-route" onRaise={raiseWindow} order={getWindowOrder('define-route')} scale={monitorScale}>
+            <SignalRouteDefinitionWindow
+              equipmentLabel={getSignalEquipmentLabel(defineRouteSignal)}
+              key={defineRouteSignal.label}
+              onClose={() => setDefineRouteSignal(null)}
+              onSetFleetStatus={(routeLabel, fleetStatus) => dispatch({
                 fleet: fleetStatus === 'Fleet',
                 routeLabel,
                 signalLabel: defineRouteSignal.label,
                 type: 'SIGNAL_ROUTE_FLEET',
-              })
-            }}
-            onSet={(routeLabel) => setRouteFromSignal(defineRouteSignal, routeLabel)}
-            onUnset={(routeLabel) => unsetRouteFromSignal(defineRouteSignal, routeLabel)}
-            routeCommandLabels={getSignalRouteCommandLabels(defineRouteSignal.label)}
-            routeFleetControlDisabledLabels={getSignalRouteFleetControlDisabledLabels(defineRouteSignal.label)}
-            routeFleetStatuses={session.routeFleetStatuses ?? NO_ROUTE_FLEET_STATUSES}
-            routeLabels={getSignalRouteLabels(defineRouteSignal)}
-            routeSetLabels={defineRouteSetLabels}
-            signalLabel={defineRouteSignal.label}
-          />
-        )}
-        {auxiliaryPanel && auxiliaryTrain && (
-          <TrainAuxiliaryPanel
-            onClose={() => setAuxiliaryPanel(null)}
-            train={auxiliaryTrain}
-            view={auxiliaryPanel.view}
-          />
-        )}
-        {pendingCommand && (
-          <ScadaCommandDialog
-            command={pendingCommand.command}
-            onApply={() => {
-              const pending = pendingCommand
-              setPendingCommand(null)
-              applyTrainCommand(pending)
-            }}
-            onClose={() => setPendingCommand(null)}
-            train={session.trains.find((train) => train.id === pendingCommand.trainId)}
-          />
-        )}
-        {itamaTrain && (
-          <ItamaStatusPanel
-            onAcknowledge={() => void dispatch({ trainId: itamaTrain.id, type: 'ITAMA_ACK' })}
-            onClose={() => setItamaTrainId('')}
-            train={itamaTrain}
-          />
-        )}
-      </LineMapMonitorDom>
-      {inspectorPanel && inspectorTrain && (
-        <TrainInspectorPanel
-          arrivalTimeSelection={trainArrivalDestinations[inspectorTrain.id]}
-          onClose={() => setInspectorPanel(null)}
-          onConfirmItamaAuthorised={() => confirmInspectorItamaAuthorised(inspectorTrain.id)}
-          onConfirmItamaAuthorisedPreparation={() => confirmInspectorItamaAuthorisedPreparation(inspectorTrain.id)}
-          onConfirmItamaNotAuthorised={() => confirmInspectorItamaNotAuthorised(inspectorTrain.id)}
-          onConfirmItamaNotAuthorisedPreparation={() => confirmInspectorItamaNotAuthorisedPreparation(inspectorTrain.id)}
-          onConfirmArrivalTime={(selection) => {
-            const manualArrivalDestination = toManualArrivalDestination(selection)
-            const scenarioArrivalDestination = manualArrivalDestination ?? selection
-            const applied = dispatchCheckedChoice({
-              direction: getTrainMarkerDirectionForTimeSelection(scenarioArrivalDestination, inspectorTrain.direction),
-              platformSiding: scenarioArrivalDestination.platformSiding,
-              station: scenarioArrivalDestination.station,
-              trainId: inspectorTrain.id,
-              type: 'ARRIVAL_DESTINATION',
-            })
-
-            if (!applied) {
-              return false
-            }
-
-            setTrainArrivalDestinations((current) => ({
-              ...current,
-              [inspectorTrain.id]: scenarioArrivalDestination,
-            }))
-            if (manualArrivalDestination) {
-              setManualMovementTrainIds((current) => ({
-                ...current,
-                [inspectorTrain.id]: true,
-              }))
-            }
-            return true
-          }}
-          onConfirmDepartureTime={(selection) => {
-            const storedArrivalDestination = trainArrivalDestinations[inspectorTrain.id]
-            const manualDestination = toManualArrivalDestination(storedArrivalDestination)
-              ?? toManualArrivalDestination(selection)
-            const scenarioArrivalDestination = manualDestination ?? selection
-            const directionSelection = manualDestination ?? selection
-
-            const arrivalDestinationsForDeparture = manualDestination
-              ? {
-                  ...trainArrivalDestinations,
-                  [inspectorTrain.id]: manualDestination,
+              })}
+              onSet={(routeLabel) => setRouteFromSignal(defineRouteSignal, routeLabel)}
+              onUnset={(routeLabel) => unsetRouteFromSignal(defineRouteSignal, routeLabel)}
+              routeCommandLabels={getSignalRouteCommandLabels(defineRouteSignal.label)}
+              routeFleetControlDisabledLabels={getSignalRouteFleetControlDisabledLabels(defineRouteSignal.label)}
+              routeFleetStatuses={session.routeFleetStatuses ?? NO_ROUTE_FLEET_STATUSES}
+              routeLabels={getSignalRouteLabels(defineRouteSignal)}
+              routeSetLabels={defineRouteSetLabels}
+              signalLabel={defineRouteSignal.label}
+            />
+        </MonitorWindowFrame>
+      )}
+      {auxiliaryPanel && auxiliaryTrain && (
+        <MonitorWindowFrame id="auxiliary" onRaise={raiseWindow} order={getWindowOrder('auxiliary')} scale={monitorScale}>
+            <TrainAuxiliaryPanel
+              onClose={() => setAuxiliaryPanel(null)}
+              train={auxiliaryTrain}
+              view={auxiliaryPanel.view}
+            />
+        </MonitorWindowFrame>
+      )}
+      {pendingCommand && (
+        <MonitorWindowFrame id="scada-command" onRaise={raiseWindow} order={getWindowOrder('scada-command')} scale={monitorScale}>
+            <ScadaCommandDialog
+              command={pendingCommand.command}
+              onApply={() => applyTrainCommand(pendingCommand)}
+              onClose={() => setPendingCommand(null)}
+              train={session.trains.find((train) => train.id === pendingCommand.trainId)}
+            />
+        </MonitorWindowFrame>
+      )}
+      {itamaTrain && (
+        <MonitorWindowFrame id="itama" onRaise={raiseWindow} order={getWindowOrder('itama')} scale={monitorScale}>
+            <ItamaStatusPanel
+              onAcknowledge={() => dispatch({ trainId: itamaTrain.id, type: 'ITAMA_ACK' })}
+              onClose={() => setItamaTrainId('')}
+              train={itamaTrain}
+            />
+        </MonitorWindowFrame>
+      )}
+      {commsChannel && (
+        <MonitorWindowFrame id="comms" onRaise={raiseWindow} order={getWindowOrder('comms')} scale={monitorScale}>
+            <CommsDialog
+              channel={commsChannel}
+              onClose={() => setCommsChannel(null)}
+              onSend={(request) => dispatch({ request, type: 'LOG_CALL' })}
+              sendBlockedReason={getMonitorCommandBlockedReason(session)}
+              selectedTrainId={session.selectedTrainId}
+              trainIds={session.trains.map((train) => train.id)}
+            />
+        </MonitorWindowFrame>
+      )}
+      {trainMenu && menuTrain && (
+        <MonitorWindowFrame menu scale={monitorScale}>
+            <TrainContextMenu
+              onClose={() => setTrainMenu(null)}
+              onOpenAuxiliary={(view) => openTrainAuxiliary(menuTrain.id, view)}
+              onOpenInspector={(page) => openTrainInspector(menuTrain.id, page)}
+              train={menuTrain}
+              x={trainMenu.x}
+              y={trainMenu.y}
+            />
+        </MonitorWindowFrame>
+      )}
+      {signalMenu && (
+        <MonitorWindowFrame menu scale={monitorScale}>
+            <SignalContextMenu
+              onClose={() => setSignalMenu(null)}
+              onDefineRoute={() => openSignalDefineRoute(signalMenu.signal)}
+              onOpenDetails={() => {
+                setSignalMenu(null)
+                if (selectedTrain) {
+                  openTrainAuxiliary(selectedTrain.id, 'details')
                 }
-              : trainArrivalDestinations
-
-            if (manualDestination && !isManualDestinationSelection(storedArrivalDestination)) {
-              setTrainArrivalDestinations((current) => ({
-                ...current,
-                [inspectorTrain.id]: manualDestination,
-              }))
-            }
-            if (manualDestination) {
-              setManualMovementTrainIds((current) => ({
-                ...current,
-                [inspectorTrain.id]: true,
-              }))
-            }
-
-            if (
-              !storedArrivalDestination?.station.trim()
-              && !storedArrivalDestination?.platformSiding.trim()
-              && !selection.station.trim()
-              && !selection.platformSiding.trim()
-            ) {
-              return { accepted: true }
-            }
-
-            // A manual destination given with the departure counts as declaring it.
-            void dispatch({
-              direction: getTrainMarkerDirectionForTimeSelection(directionSelection, inspectorTrain.direction),
-              fromDeparture: true,
-              platformSiding: scenarioArrivalDestination.platformSiding,
-              station: scenarioArrivalDestination.station,
-              trainId: inspectorTrain.id,
-              type: 'ARRIVAL_DESTINATION',
-            })
-            return animateTrainDepartureRoute(inspectorTrain.id, arrivalDestinationsForDeparture)
-          }}
-          onConfirmDoorCommand={(command) => confirmInspectorDoorCommand(inspectorTrain.id, command)}
-          onConfirmPti={({ scheduleNumber, trainNumber }) => (
-            dispatchCheckedChoice({ scheduleNumber, trainId: inspectorTrain.id, trainNumber, type: 'PTI_INITIALISATION' })
-          )}
-          onConfirmTrainHold={(detail) => confirmInspectorTrainHold(inspectorTrain.id, detail)}
-          onConfirmReadiness={(command) => confirmInspectorReadiness(inspectorTrain.id, command)}
-          onOpenDetails={() => showItamaForTrain(inspectorTrain.id)}
-          onPageChange={(page) => setInspectorPanel({ ...inspectorPanel, page })}
-          page={inspectorPanel.page}
-          scenarioTrain={
-            isRecoveryScenarioKind(getTrainingScenarioDefinition(session.activeScenario.id).kind)
-            && session.activeScenario.targetTrainId === inspectorTrain.id
-          }
-          train={inspectorTrain}
-        />
+              }}
+              onOpenInspector={() => {
+                setSignalMenu(null)
+                if (selectedTrain) {
+                  openTrainInspector(selectedTrain.id, 'information')
+                }
+              }}
+              routeAvailable={getSignalRouteLabels(signalMenu.signal).length > 0}
+              title={getSignalEquipmentLabel(signalMenu.signal)}
+              x={signalMenu.x}
+              y={signalMenu.y}
+            />
+        </MonitorWindowFrame>
       )}
       {wrongChoiceAlert && <WrongChoiceAlert alert={wrongChoiceAlert} onClose={() => setWrongChoiceAlert(null)} />}
     </div>

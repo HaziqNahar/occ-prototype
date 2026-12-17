@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { MAX_TRANSPORT_EVENTS, SSE_HEARTBEAT_MS } from './config'
+import { serverNowMs } from '../src/serverTime'
 import { createId, getIsoNow, setCorsHeaders } from './http'
 import type { SessionSnapshotMessage, SessionUpdateMessage } from '../src/session-commands/protocol'
 import type { SessionMonitorLaunch, SessionTransportEvent } from '../src/types'
@@ -129,7 +130,7 @@ export class RealtimeHub {
     }
 
     // A message rather than a comment, so screens can tell a silent dead link from a quiet session.
-    const heartbeat = setInterval(() => writeSse(response, { type: 'heartbeat' }), SSE_HEARTBEAT_MS)
+    const heartbeat = setInterval(() => writeSse(response, { serverNow: serverNowMs(), type: 'heartbeat' }), SSE_HEARTBEAT_MS)
 
     request.on('close', () => {
       clearInterval(heartbeat)

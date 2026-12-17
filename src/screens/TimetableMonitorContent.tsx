@@ -3,8 +3,9 @@ import type { PointerEvent as ReactPointerEvent } from 'react'
 import { ScadaDomButton } from '../components/LegacyScadaFooter'
 import ScadaDomSurface from '../components/ScadaDomSurface'
 import ScadaFooter from '../components/ScadaFooter'
-import TimetableRegulationGraph from '../components/TimetableRegulationGraph'
+import { getTimetableRowManoeuvres } from '../data/nelTimetable'
 import { isTimetableTripAction } from '../session-commands/monitorCommands'
+import { serverNowMs } from '../serverTime'
 import { formatTimetableClockTime } from '../timetableClockState'
 import { getActiveTimetableView, getTimetableStationOptions, getTimetableViewRows } from '../timetableViewState'
 import type { MonitorScreenProps } from './monitorScreenTypes'
@@ -12,6 +13,14 @@ import type { MonitorScreenProps } from './monitorScreenTypes'
 // The SCADA timetable shows two-digit fields: 5:32:45 as 05:32:45, 0:35 as 00:35.
 function padClock(value: string) {
   return value ? value.split(':').map((part) => part.padStart(2, '0')).join(':') : ''
+}
+
+// Stat. shows the real timetable's codes only; the insertion and withdrawal
+// marks from the timetable notes (I>, W>) are not on the SCADA screen.
+const TIMETABLE_NOTE_MARKS: ReadonlySet<string> = new Set(['I>', 'W>'])
+
+function getStatCode(state: string) {
+  return TIMETABLE_NOTE_MARKS.has(state) ? '' : state
 }
 
 export default function TimetableMonitorContent({
@@ -32,17 +41,32 @@ export default function TimetableMonitorContent({
     () => getTimetableViewRows(session.timetableRows, timetableView),
     [session.timetableRows, timetableView],
   )
+  // Manoeuvre before / after: the trip's note in SBST's timetable.
+  const manoeuvres = useMemo(
+    () => rows.map((row) => getTimetableRowManoeuvres(row, session.timetableName)),
+    [rows, session.timetableName],
+  )
   const [scrollState, setScrollState] = useState({ clientHeight: 0, max: 0, scrollHeight: 0, top: 0 })
   const loadedTimeTableName = session.timetableName
   const [actionNote, setActionNote] = useState('')
+  // The answer to the last trip button: shown, since none is simulated yet (OCC-15).
+  const [tripNote, setTripNote] = useState('')
   const selectedRowIndex = rows.length > 0 ? Math.min(selectedIndex, rows.length - 1) : -1
   const selectedRow = selectedRowIndex >= 0 ? rows[selectedRowIndex] : undefined
   const tripActions = ['Service cancellation', 'Service restoration', 'Shift trips', 'Trip interruption', 'Trip modification', 'Creation of additional trips']
-  const timetableClockTime = formatTimetableClockTime(session.timetableClock)
-  const timetableClockModeLabel = session.timetableClock.mode === 'PLAYBACK'
-    ? `PLAYBACK ${session.timetableClock.playbackSpeed}x`
-    : 'LIVE'
-  const scrollbarHeight = 286
+  // The clock ticks each second, also when nothing else on the page changes,
+  // on the server's time (serverClock.ts).
+  const [clockNow, setClockNow] = useState(() => serverNowMs())
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => setClockNow(serverNowMs()), 1000)
+
+    return () => window.clearInterval(intervalId)
+  }, [])
+
+  const timetableClockTime = formatTimetableClockTime(session.timetableClock, clockNow)
+  // The table's height on Monitor 03 (App.css).
+  const scrollbarHeight = 652
   const scrollbarButtonSize = 16
   const scrollbarTrackHeight = scrollbarHeight - scrollbarButtonSize * 2
   const scrollbarThumbHeight = scrollState.max > 0
@@ -124,6 +148,7 @@ export default function TimetableMonitorContent({
 
   const selectTimetableRow = (index: number) => {
     setSelectedIndex(index)
+    setTripNote('')
     const row = rows[index]
 
     if (row) {
@@ -149,11 +174,20 @@ export default function TimetableMonitorContent({
       return
     }
 
-    const action = isTimetableTripAction(label) ? label : 'Trip modification'
+    if (!isTimetableTripAction(label)) {
+      setActionNote(`${label} is not available in this simulator.`)
+      setTripNote(`${label} is not available in this simulator.`)
+      return
+    }
+
+    const action = label
 
     void dispatch({ action, sched: selectedRow.sched, trainId: selectedRow.train, type: 'TIMETABLE_TRIP_ACTION' })
       .then(({ accepted, reason }) => {
-        setActionNote(accepted ? `${action}: Train ${selectedRow.train} schedule ${selectedRow.sched}` : reason ?? 'Timetable action rejected')
+        const note = accepted ? `${action}: Train ${selectedRow.train} schedule ${selectedRow.sched}` : reason ?? 'Timetable action rejected'
+
+        setActionNote(note)
+        setTripNote(note)
       })
   }
 
@@ -176,7 +210,6 @@ export default function TimetableMonitorContent({
       className="scada-dom-root--timetable"
       title={`${actionNote || `Loaded time table ${loadedTimeTableName}`} | ${selectedRow ? `TRN ${selectedRow.train} ${direction}` : 'TRN --'}`}
     >
-      <TimetableRegulationGraph rows={session.timetableRows} />
       <div className="timetable-dom-title-strip">Traffic current time table</div>
       <section className="timetable-dom-panel">
         <div className="timetable-dom-filters">
@@ -202,7 +235,7 @@ export default function TimetableMonitorContent({
             <label><input checked={direction === 'SB'} onChange={() => setDirectionFilter('SB')} type="radio" /> SB</label>
           </fieldset>
           <output className="timetable-dom-clock-summary">
-            {timetableClockModeLabel} {timetableClockTime}
+            {timetableClockTime}
           </output>
         </div>
         <div className="timetable-dom-headings">
@@ -240,19 +273,19 @@ export default function TimetableMonitorContent({
               role="row"
               type="button"
             >
-              <span>{row.state}</span>
+              <span>{getStatCode(row.state)}</span>
               <span>{row.train}</span>
               <span>{row.sched}</span>
               <span>{row.originPoint}</span>
               <span>{padClock(row.originTime)}</span>
-              <span>-</span>
+              <span>{manoeuvres[index]?.before || '-'}</span>
               <span>{row.stationPoint}</span>
               <span>{padClock(row.stationTime)}</span>
               <span>{padClock(row.dwell)}</span>
               <span>{padClock(row.runTime ?? '')}</span>
               <span>{row.destinationPoint}</span>
               <span>{padClock(row.destinationTime)}</span>
-              <span>-</span>
+              <span>{manoeuvres[index]?.after || '-'}</span>
               <span>{row.revision}</span>
               <span>{row.speed}</span>
               <span>{row.minDwell}</span>
@@ -281,6 +314,7 @@ export default function TimetableMonitorContent({
             type="button"
           />
         </div>
+        {tripNote && <output className="timetable-dom-status" role="status">{tripNote}</output>}
         <div className="timetable-dom-actions">
           {tripActions.map(renderTripButton)}
         </div>

@@ -7,6 +7,7 @@ import {
   REMOVED_ROUTE_SEGMENT_IDS,
   S610_REAL_ROUTE_SEGMENT_IDS,
   S610_RETIRED_ROUTE_SEGMENT_IDS,
+  S610_ROUTE_STATE_SEGMENT_ID,
   S610_SIGNAL_TRACK_SEGMENT_IDS,
   STARTUP_SIGNAL_ROUTE_SEGMENT_IDS,
 } from './routeDefinitions'
@@ -139,8 +140,11 @@ export function migrateLineMapRouteSegments(routeSegments: LineMapRuntimeState['
   const activeS610CurrentSegment = S610_REAL_ROUTE_SEGMENT_IDS
     .map((segmentId) => next[segmentId])
     .find(isLineMapRouteSegmentActive)
+  // The retired P701 is also a leg of the S700 and S701 routes: only an S610
+  // route that is itself set may carry it over to the S610 route's legs, or
+  // Unset of those routes leaves the S610 legs set (white).
   const activeS610MigrationSegment = activeS610SignalSegment
-    ?? (activeS610RetiredSegment && activeS610CurrentSegment ? activeS610RetiredSegment : undefined)
+    ?? (activeS610RetiredSegment && activeS610CurrentSegment && isSignalRouteCommandState(next[S610_ROUTE_STATE_SEGMENT_ID]) ? activeS610RetiredSegment : undefined)
 
   if (activeS610MigrationSegment) {
     S610_REAL_ROUTE_SEGMENT_IDS.forEach((segmentId) => {

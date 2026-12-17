@@ -1,26 +1,8 @@
 import { getAuthHeaders } from './authClient'
+import type { NotesWriteRefusal, RunNotesRecord } from './reportNotes'
 import type { SessionMonitorLaunch, SessionScreenJoin, SessionTransportEvent } from './types'
 
 const OCC_BACKEND_PORT = '8787'
-
-export type ArchivedReportResponse = {
-  ok: boolean
-  report: {
-    id: string
-    notes: string
-    summary: {
-      [key: string]: unknown
-      averageResponseSeconds?: number
-      generatedAt: string
-      lateTasks?: number
-      onTimeTasks?: number
-      rejectedActions?: number
-      result: string
-      score: number
-      sessionCode?: string
-    }
-  }
-}
 
 export type MonitorLaunchResponse = {
   ok: boolean
@@ -78,29 +60,80 @@ export function buildOccApiUrl(baseUrl: string, path: string) {
   return baseUrl ? `${baseUrl}${path}` : path
 }
 
-// Saves trainer notes with the current run's report. The server builds and
-// scores the report itself; a browser cannot change the score.
-export async function archiveOccReport(sessionId: string, notes: string) {
+// How long a notes save may wait for the server (OCC-20).
+export const REPORT_SAVE_TIMEOUT_MS = 15_000
+
+export type NotesSaveResult =
+  | { ok: true; record: RunNotesRecord }
+  // Refused by the server: stale version, run not ended, no run. The record
+  // as it now stands comes with a stale one.
+  | { ok: false; refusal: NotesWriteRefusal }
+
+// Writes one run's notes, from the Report or History editor alike: the run,
+// the version the editor loaded, the words, and signOff to sign them (R3).
+// The server checks the version and scores nothing from here. It ends within
+// timeoutMs either way; the words stay on the page (OCC-20). A save that the
+// server took after the wait ran out is found by the next try: its version
+// check answers with the words as saved.
+export async function saveRunNotes({ notes, runId, signOff = false, timeoutMs = REPORT_SAVE_TIMEOUT_MS, version }: { notes: string; runId: string; signOff?: boolean; timeoutMs?: number; version: number }): Promise<NotesSaveResult> {
   const backendBaseUrl = getOccBackendBaseUrl()
 
   if (backendBaseUrl === null) {
     throw new Error('Backend API is disabled.')
   }
 
-  const response = await fetch(buildOccApiUrl(backendBaseUrl, '/api/reports'), {
-    body: JSON.stringify({ notes, sessionId }),
-    headers: {
-      ...getAuthHeaders(),
-      'content-type': 'application/json',
-    },
-    method: 'POST',
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let response: Response
+
+  try {
+    response = await fetch(buildOccApiUrl(backendBaseUrl, '/api/reports'), {
+      body: JSON.stringify({ notes, runId, signOff, version }),
+      headers: {
+        ...getAuthHeaders(),
+        'content-type': 'application/json',
+      },
+      method: 'POST',
+      signal: controller.signal,
+    })
+  } catch {
+    throw new Error(controller.signal.aborted
+      ? 'No answer from the server. Your notes are kept. Try again.'
+      : 'Not saved: no connection to the server. Your notes are kept. Try again.')
+  } finally {
+    clearTimeout(timer)
+  }
+
+  const body = await response.json().catch(() => null) as (Partial<NotesWriteRefusal> & { record?: RunNotesRecord }) | null
+
+  if (response.status === 409 && body && typeof body.error === 'string' && typeof body.message === 'string') {
+    return { ok: false, refusal: body as NotesWriteRefusal }
+  }
+
+  if (!response.ok || !body?.record) {
+    throw new Error(typeof body?.message === 'string' ? body.message : `Not saved (server error ${response.status}). Your notes are kept. Try again.`)
+  }
+
+  return { ok: true, record: body.record }
+}
+
+// One run's notes, version, sign-off and earlier versions, for an editor.
+export async function loadRunNotes(runId: string) {
+  const backendBaseUrl = getOccBackendBaseUrl()
+
+  if (backendBaseUrl === null) {
+    throw new Error('Backend API is disabled.')
+  }
+
+  const response = await fetch(buildOccApiUrl(backendBaseUrl, `/api/reports/notes?run=${encodeURIComponent(runId)}`), {
+    headers: getAuthHeaders(),
   })
 
   if (!response.ok) {
-    throw new Error(`Backend report archive failed (${response.status}).`)
+    throw new Error(`Notes not loaded (${response.status}).`)
   }
 
-  return await response.json() as ArchivedReportResponse
+  return await response.json() as RunNotesRecord
 }
 
 // Promotes the Monitor 02 launch command into a backend event. SSE subscribers

@@ -2,9 +2,12 @@ import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { PublicUser } from '../accounts'
 import AppShell from '../components/AppShell'
+import { getRunResultWord } from '../monitorLock'
 import { isRunActive, TRAINEE_END_RUN_REASON } from '../session-commands/runGuards'
+import { serverNowMs } from '../serverTime'
 import { normalizeEnteredSessionCode } from '../sessionCode'
-import { getOnlineMonitors, occMonitors } from '../sessionPresence'
+import { getPauseView } from '../session-commands/pauseReason'
+import { getScreenPresence, occMonitors } from '../sessionPresence'
 import type { AppRoute, OccSessionState } from '../types'
 import type { DispatchSessionCommand } from '../useOccSession'
 import { openOccMonitors } from '../occMonitors'
@@ -27,13 +30,14 @@ type TraineeScreenProps = {
 function TraineeScreen({ dispatch, offline, onJoin, onNavigate, onSignOut, session, user }: TraineeScreenProps) {
   const [code, setCode] = useState('')
   const [error, setError] = useState('')
-  const [now, setNow] = useState(() => Date.now())
+  const [now, setNow] = useState(() => serverNowMs())
   const sessionCode = session.sessionMeta?.code ?? ''
   const joined = session.trainees.find((trainee) => trainee.email === user.id)
-  const onlineMonitors = getOnlineMonitors(session, now)
+  const presence = occMonitors.map((monitor) => getScreenPresence(session, monitor.role, now))
+  const allOnline = presence.every((state) => state === 'ONLINE')
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 5000)
+    const timer = window.setInterval(() => setNow(serverNowMs()), 5000)
 
     return () => window.clearInterval(timer)
   }, [])
@@ -63,13 +67,25 @@ function TraineeScreen({ dispatch, offline, onJoin, onNavigate, onSignOut, sessi
 
   const [monitorProblem, setMonitorProblem] = useState('')
   const openMonitors = () => setMonitorProblem(openOccMonitors())
+  // Paused: the actual cause and what to do, as on the monitors and the coach.
+  const pause = getPauseView(session, now)
+  // Under the "Paused" label: what to do (the label already says paused).
+  const pauseText = !pause || pause.actor === 'TRAINER'
+    ? `${pause?.cause === 'SERVER_RESTART' ? 'The system restarted. ' : ''}Wait for your trainer to resume.`
+    : pause.trainee
 
+  // An ended run shows its result, and a Fail its reason.
+  const outcome = session.scenarioMode === 'COMPLETE' ? session.runLedger?.outcome : undefined
   const status = session.scenarioMode === 'RUNNING'
     ? { label: 'Exercise running', text: 'Work from your monitors, as per SOP.', tone: 'running' }
     : session.scenarioMode === 'PAUSED'
-      ? { label: 'Paused', text: 'Wait for your trainer to resume.', tone: 'paused' }
+      ? { label: 'Paused', text: pauseText, tone: 'paused' }
       : session.scenarioMode === 'COMPLETE'
-        ? { label: 'Exercise complete', text: 'Your trainer will go through the result with you.', tone: 'complete' }
+        ? {
+            label: outcome ? `Lesson ended: ${getRunResultWord(outcome.result)}` : 'Lesson ended',
+            text: outcome?.text ? `${outcome.text}.` : 'Your trainer will go through the result with you.',
+            tone: 'complete',
+          }
         : { label: 'Waiting for trainer', text: 'Open your monitors now.', tone: 'idle' }
   const modeLabel = session.trainingMode.charAt(0) + session.trainingMode.slice(1).toLowerCase()
 
@@ -113,14 +129,14 @@ function TraineeScreen({ dispatch, offline, onJoin, onNavigate, onSignOut, sessi
             </p>
             <div className="trainee-monitors">
               <ul aria-label="Your monitors">
-                {occMonitors.map((monitor) => (
-                  <li className={onlineMonitors.includes(monitor) ? 'is-online' : undefined} key={monitor.role}>
-                    {monitor.label}
+                {occMonitors.map((monitor, index) => (
+                  <li className={presence[index] === 'CLOSED' ? undefined : `is-${presence[index].toLowerCase()}`} key={monitor.role}>
+                    {monitor.label}{presence[index] === 'RECONNECTING' ? ' reconnecting' : ''}
                   </li>
                 ))}
               </ul>
               <button type="button" onClick={openMonitors}>
-                {onlineMonitors.length === occMonitors.length ? 'Bring monitors to front' : 'Open my monitors'}
+                {allOnline ? 'Bring monitors to front' : 'Open my monitors'}
               </button>
               {monitorProblem && <p className="trainee-error" role="alert">{monitorProblem}</p>}
             </div>

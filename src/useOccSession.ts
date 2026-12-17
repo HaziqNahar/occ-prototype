@@ -1,40 +1,40 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { createCommandDelivery } from './commandDelivery'
+import type { CommandDelivery } from './commandDelivery'
+import type { CommandOutcome } from './commandResult'
 import { applySessionCommand } from './session-commands/applySessionCommand'
 import type { SessionSnapshotMessage, SessionUpdateMessage } from './session-commands/protocol'
 import { applySessionDelta } from './session-commands/sessionDelta'
-import { createSimPatch } from './session-commands/simPatch'
-import type { SessionActor, SessionCommand, SessionCommandType, SimScenarioEvent } from './session-commands/types'
+import { createSimulationSender } from './session-commands/simPatch'
+import type { SimulationDelivery } from './session-commands/simPatch'
+import type { SessionActor, SessionCommand } from './session-commands/types'
+import { getDisplayedSession, prunePendingCommands } from './pendingCommands'
+import type { PendingCommand } from './pendingCommands'
+import { serverNowMs } from './serverTime'
 import { getOccBackendBaseUrl } from './backendClient'
 import { createSessionClient, createSourceId } from './sessionClient'
 import type { MonitorLaunchRequest, OccSessionClient, ScreenRegistration } from './sessionClient'
+import { getLessonIdentity } from './runWindows'
 import { createInitialSession } from './sessionState'
 import type { OccSessionState } from './types'
 
 // React hook for one window's view of the training session. The server owns the
 // session: this window sends commands and shows the server's state, with its own
 // not-yet-confirmed commands applied on top so the screen responds at once.
+//
+// Commands go through commandDelivery.ts: each carries the lesson and run the
+// screen showed and its own id, so the server refuses one meant for an
+// earlier lesson (OCC-06) and applies one id once (R6); a command without an
+// answer in time is settled with the server by its id, never sent twice (R5).
 
-export type CommandOutcome = {
-  accepted: boolean
-  reason: string | null
-}
+export { NOT_SAVED_REASON } from './pendingCommands'
+
+export type { CommandOutcome } from './commandResult'
 
 export type DispatchSessionCommand = (command: SessionCommand) => Promise<CommandOutcome>
 
-// Runs train-simulation code against the current session and sends what moved.
-export type SimulateSession = (
-  updater: (current: OccSessionState) => OccSessionState,
-  getEvents?: (current: OccSessionState) => SimScenarioEvent[],
-) => void
-
-type PendingCommand = {
-  actor: SessionActor
-  // Server version that includes this command; set when the server answers.
-  ackVersion?: number
-  command: SessionCommand
-  id: string
-  predicted: boolean
-}
+// Runs the timetable traffic against the current session and sends what moved.
+export type SimulateSession = (updater: (current: OccSessionState) => OccSessionState) => SimulationDelivery
 
 type ServerState = {
   session: OccSessionState
@@ -42,11 +42,30 @@ type ServerState = {
   version: number
 }
 
-// Random (fault location) or wholesale changes: wait for the server's result.
-const UNPREDICTED_COMMANDS = new Set<SessionCommandType>(['LOAD_SCENARIO', 'RESET_SESSION'])
+// How long a simulation offer waits for this window's first snapshot.
+const FIRST_SNAPSHOT_WAIT_MS = 10_000
 
-function createCommandId() {
-  return `${Date.now()}-${Math.random().toString(16).slice(2)}`
+function createSignal() {
+  let resolve!: () => void
+  const promise = new Promise<void>((done) => {
+    resolve = done
+  })
+
+  return { promise, resolve }
+}
+
+// The promise's value, or null once `ms` has passed.
+async function within<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms)
+  })
+
+  try {
+    return await Promise.race([promise, timeout])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 // token: this browser's sign-in; without one (and with a backend) nothing is sent.
@@ -58,16 +77,30 @@ export function useOccSession(
   sessionRef: string | null = null,
 ) {
   const [session, setSession] = useState<OccSessionState>(createInitialSession)
-  // Until the server's first snapshot arrives the page shows a placeholder
-  // session (its code is not the real one). Without a server it is the session.
+  // Until the server's first snapshot arrives this is a placeholder session
+  // (its code is not the real one): the monitors and the console show
+  // CONNECTING_TEXT (monitorLock.ts) instead, so nothing is read or done on
+  // it (a command made on it names no real lesson and is refused). Without a
+  // server it is the session.
   const [backendEnabled] = useState(() => getOccBackendBaseUrl() !== null)
   const [synced, setSynced] = useState(!backendEnabled)
+  // The server answered that it has no session for this page (its reason).
+  const [unavailable, setUnavailable] = useState<string | null>(null)
+  // The link to the server is lost (a failed send, a closed or silent stream).
+  const [linkLost, setLinkLost] = useState(false)
   const [sourceId] = useState(createSourceId)
+  const [firstSnapshot] = useState(createSignal)
   const serverRef = useRef<ServerState>({ session, sessionId: null, version: 0 })
+  const syncedRef = useRef(!backendEnabled)
   const pendingRef = useRef<PendingCommand[]>([])
   const displayRef = useRef(session)
   const clientRef = useRef<OccSessionClient | null>(null)
-  const sendQueueRef = useRef<Promise<void>>(Promise.resolve())
+  // The last client, kept after it closes: a page that leaves a monitor drops
+  // its session connection first and still says that its monitor closed.
+  const lastClientRef = useRef<OccSessionClient | null>(null)
+  // The lesson and run the server state shows, to report the window again
+  // when it changes.
+  const shownLessonRef = useRef<string | null>(null)
   const getActorRef = useRef(getActor)
   const monitorLaunchSubscribersRef = useRef(new Set<(request: MonitorLaunchRequest) => void>())
   const onSignedOutRef = useRef(onSignedOut)
@@ -84,14 +117,22 @@ export function useOccSession(
     const server = serverRef.current
 
     // Confirmed commands are already in the server state.
-    pendingRef.current = pendingRef.current.filter((pending) => pending.ackVersion === undefined || pending.ackVersion > server.version)
+    pendingRef.current = prunePendingCommands(pendingRef.current, server.version)
 
-    const display = pendingRef.current
-      .filter((pending) => pending.predicted)
-      .reduce((current, pending) => applySessionCommand(current, pending.command, { actor: pending.actor }).session, server.session)
+    const display = getDisplayedSession(server.session, pendingRef.current)
 
     displayRef.current = display
     setSession(display)
+
+    // A new lesson or run: this window reports in again at once, so a Line
+    // Map's offer to run the trains names the lesson it now shows.
+    const lesson = getLessonIdentity(server.session)
+    const shown = `${lesson.lessonKey}#${lesson.runId}`
+
+    if (syncedRef.current && shownLessonRef.current !== shown) {
+      shownLessonRef.current = shown
+      clientRef.current?.reportScreenAgain()
+    }
   }, [])
 
   const applySnapshot = useCallback((message: SessionSnapshotMessage) => {
@@ -106,9 +147,12 @@ export function useOccSession(
     }
 
     serverRef.current = { session: message.session, sessionId: message.sessionId, version: message.version }
+    syncedRef.current = true
     setSynced(true)
+    setUnavailable(null)
+    firstSnapshot.resolve()
     render()
-  }, [render])
+  }, [firstSnapshot, render])
 
   const applyUpdate = useCallback((message: SessionUpdateMessage) => {
     const server = serverRef.current
@@ -137,16 +181,22 @@ export function useOccSession(
     }
 
     clientRef.current = createSessionClient({
+      // Only once the window shows the server's session: before that it would
+      // name a placeholder lesson.
+      getLessonIdentity: () => (syncedRef.current ? getLessonIdentity(serverRef.current.session) : null),
+      onLinkChange: (connected) => setLinkLost(!connected),
       onMonitorLaunchRequest: (request) => {
         monitorLaunchSubscribersRef.current.forEach((subscriber) => subscriber(request))
       },
       onSignedOut: () => onSignedOutRef.current?.(),
+      onSessionUnavailable: setUnavailable,
       onSnapshot: applySnapshot,
       onUpdate: applyUpdate,
       sessionRef,
       sourceId,
       token,
     })
+    lastClientRef.current = clientRef.current
 
     return () => {
       clientRef.current?.close()
@@ -165,111 +215,90 @@ export function useOccSession(
     return { accepted: result.accepted, reason: result.reason ?? null }
   }, [render])
 
+  // How this window delivers its commands, made on the first command.
+  const deliveryRef = useRef<CommandDelivery | null>(null)
+
+  const getDelivery = useCallback(() => deliveryRef.current ?? (deliveryRef.current = createCommandDelivery({
+    addPending: (pending) => {
+      pendingRef.current = [...pendingRef.current, pending]
+
+      if (pending.predicted) {
+        render()
+      }
+    },
+    applySnapshot,
+    applyUpdate,
+    getClient: () => clientRef.current,
+    getDisplay: () => displayRef.current,
+    getServer: () => serverRef.current,
+    now: serverNowMs,
+    onSignedOut: () => onSignedOutRef.current?.(),
+    refresh: render,
+    removePending: (pending) => {
+      pendingRef.current = pendingRef.current.filter((item) => item !== pending)
+      render()
+    },
+  })), [applySnapshot, applyUpdate, render])
+
   const dispatch = useCallback<DispatchSessionCommand>(async (command) => {
-    const client = clientRef.current
     const actor = getActorRef.current()
 
     if (!backendEnabled) {
       return applyLocally(command, actor)
     }
 
-    if (!client) {
-      return { accepted: false, reason: 'Sign in first.' }
-    }
+    return getDelivery().send(command, actor)
+  }, [applyLocally, backendEnabled, getDelivery])
 
-    const pending: PendingCommand = {
-      actor,
-      command,
-      id: createCommandId(),
-      predicted: !UNPREDICTED_COMMANDS.has(command.type),
-    }
-
-    pendingRef.current = [...pendingRef.current, pending]
-
-    if (pending.predicted) {
-      render()
-    }
-
-    const removePending = () => {
-      pendingRef.current = pendingRef.current.filter((item) => item !== pending)
-    }
-
-    // One at a time, so the server applies this window's commands in order
-    // (a destination is declared before the departure that relies on it).
-    const send = sendQueueRef.current.then(() => client.sendCommand({
-      actor,
-      command,
-      commandId: pending.id,
-      sessionId: serverRef.current.sessionId ?? undefined,
-    }))
-
-    sendQueueRef.current = send.then(() => undefined, () => undefined)
-
-    try {
-      const result = await send
-
-      if (result.signedOut) {
-        removePending()
-        render()
-        onSignedOutRef.current?.()
-
-        return { accepted: false, reason: 'You have been signed out. Sign in again.' }
-      }
-
-      if (result.stale) {
-        removePending()
-        applySnapshot(result.snapshot)
-
-        return { accepted: false, reason: result.snapshot.message }
-      }
-
-      const { response } = result
-
-      if (response.update) {
-        applyUpdate(response.update)
-      }
-
-      pending.ackVersion = response.sessionId === serverRef.current.sessionId ? response.version : 0
-      render()
-
-      return { accepted: response.accepted, reason: response.reason }
-    } catch {
-      removePending()
-
-      const outcome = applyLocally(command, actor)
-
-      return { ...outcome, reason: outcome.reason ?? 'Cannot reach the training server, so this was not saved. Check that the server window on the host PC is open, then try again.' }
-    }
-  }, [applyLocally, applySnapshot, applyUpdate, backendEnabled, render])
-
-  // Only the session's clock owner runs the train simulation (phase 3).
+  // Only the session's simulation owner runs the timetable traffic.
   const isSimulationOwner = !backendEnabled || session.sessionMeta.simulationOwner?.sourceId === sourceId
 
-  const simulate = useCallback<SimulateSession>((updater, getEvents) => {
-    if (backendEnabled && serverRef.current.session.sessionMeta.simulationOwner?.sourceId !== sourceId) {
-      return
+  // Train movement: one patch on its way at a time; every move made
+  // meanwhile goes in the next one, in order (simPatch.ts).
+  const dispatchRef = useRef(dispatch)
+
+  useEffect(() => {
+    dispatchRef.current = dispatch
+  }, [dispatch])
+
+  const senderRef = useRef<SimulateSession | null>(null)
+
+  const simulate = useCallback<SimulateSession>((updater) => {
+    senderRef.current ??= createSimulationSender({
+      getDisplay: () => displayRef.current,
+      isOwner: () => !backendEnabled || serverRef.current.session.sessionMeta.simulationOwner?.sourceId === sourceId,
+      send: (patch) => dispatchRef.current({ patch, type: 'SIM_UPDATE' }),
+    })
+    return senderRef.current(updater)
+  }, [backendEnabled, sourceId])
+
+  // Offers to run the traffic for the lesson this window shows, once it shows
+  // the server's session. A window found behind catches up and offers again.
+  const claimSimulation = useCallback(async (label: string) => {
+    if (!backendEnabled) {
+      return true
     }
 
-    const current = displayRef.current
-    const next = updater(current)
+    await within(firstSnapshot.promise, FIRST_SNAPSHOT_WAIT_MS)
 
-    if (next === current) {
-      return
+    const client = clientRef.current
+
+    if (!client || !syncedRef.current) {
+      return false
     }
 
-    const patch = createSimPatch(current, next)
-    const events = getEvents?.(current) ?? []
+    const offer = () => client.claimSimulation(label, getLessonIdentity(serverRef.current.session))
+      .catch(() => ({ error: undefined, owner: false }))
+    const answer = await offer()
 
-    if (!patch && events.length === 0) {
-      return
+    if (answer.error === 'stale_lesson') {
+      await client.fetchSnapshot().catch(() => undefined)
+
+      return (await offer()).owner
     }
 
-    void dispatch({ ...(events.length > 0 ? { events } : {}), patch: patch ?? {}, type: 'SIM_UPDATE' })
-  }, [backendEnabled, dispatch, sourceId])
-
-  const claimSimulation = useCallback(async (label: string, takeover = false) => (
-    await clientRef.current?.claimSimulation(label, takeover).catch(() => false) ?? false
-  ), [])
+    return answer.owner
+  }, [backendEnabled, firstSnapshot])
 
   const requestMonitorPeerLaunch = useCallback(() => (
     clientRef.current?.requestMonitorPeerLaunch(serverRef.current.sessionId ?? undefined) ?? ''
@@ -277,6 +306,11 @@ export function useOccSession(
 
   const registerScreen = useCallback((screen: ScreenRegistration) => {
     clientRef.current?.registerScreen(screen)
+  }, [])
+
+  // This window closed or left its monitor page.
+  const closeScreen = useCallback(async () => {
+    await (clientRef.current ?? lastClientRef.current)?.closeScreen()
   }, [])
 
   const subscribeMonitorLaunch = useCallback((subscriber: (request: MonitorLaunchRequest) => void) => {
@@ -289,9 +323,12 @@ export function useOccSession(
 
   return {
     claimSimulation,
+    closeScreen,
     dispatch,
     isSimulationOwner,
+    linkLost: backendEnabled && linkLost,
     synced,
+    unavailable,
     registerScreen,
     requestMonitorPeerLaunch,
     session,

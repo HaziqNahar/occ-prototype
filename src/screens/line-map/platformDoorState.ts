@@ -1,3 +1,4 @@
+import { serverNowMs } from '../../serverTime'
 import type { LineMapPlatformDoorStatus, LineMapRuntimeState } from '../../types'
 import type { TimetablePlatformStopDefinition } from './lineMapRoutePaths'
 import type { TimetablePlatformDoorPhase } from './timetableStationStopState'
@@ -42,7 +43,7 @@ export function setLineMapPlatformDoorState(
       status,
       track: stop.track,
       trainId,
-      updatedAt: Date.now(),
+      updatedAt: serverNowMs(),
     }
   }
 

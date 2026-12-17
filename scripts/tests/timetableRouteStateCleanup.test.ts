@@ -28,7 +28,10 @@ function routeState(
 assert.equal(isTimetableIneligibleGuideRailId('rail-P615'), true)
 assert.equal(isTimetableIneligibleGuideRailId('rail-P609'), false)
 assert.equal(isTimetableIneligibleGuideRailId('rail-P611'), false)
-assert.equal(isTimetableIneligibleGuideRailId('rail-1115'), true)
+// PGC crossovers to and from the named platform (photo 20260226_102645).
+assert.equal(isTimetableIneligibleGuideRailId('rail-1115'), false)
+assert.equal(isTimetableIneligibleGuideRailId('rail-P1103'), false)
+assert.equal(isTimetableIneligibleGuideRailId('rail-P606'), true)
 assert.equal(isTimetableIneligibleGuideRailId('rail-1107-to-1115-background'), true)
 assert.equal(isTimetableIneligibleGuideRailId('rail-617'), false)
 
@@ -44,7 +47,7 @@ assert.equal(isTimetableIneligibleGuideRailId('rail-617'), false)
   const cleaned = clearTimetableGuideRouteState(map, new Set(['314']))
 
   assert.equal(cleaned.routeSegments['rail-P615'], undefined)
-  assert.equal(cleaned.routeSegments['rail-1115'], undefined)
+  assert.deepEqual(cleaned.routeSegments['rail-1115'], map.routeSegments['rail-1115'], 'PGC crossover kept (photo 20260226_102645)')
   assert.deepEqual(cleaned.routeSegments['rail-P611'], map.routeSegments['rail-P611'])
   assert.deepEqual(cleaned.routeSegments['rail-P609'], map.routeSegments['rail-P609'])
   assert.deepEqual(cleaned.routeSegments['rail-617'], map.routeSegments['rail-617'])

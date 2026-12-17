@@ -62,12 +62,14 @@ import {
   DEFAULT_RAIL_VISUAL_PAINT,
   getBlockedStraightRailPaint,
   isRouteRailDisplaySuppressed,
+  resolvePgc1115CrossoverPaint,
   resolveRailVisualPaint,
   resolveRouteRailVisualPaint,
 } from './railVisualState'
 import { getLineMapBaseRailVisualState } from './lineMapBaseRailVisualState'
+import { createRailPaintLineMap, getTrainHeadSegmentIds } from './lineMapRouteState'
 import { getSignalRouteLabels, getSignalRouteLampTone } from './signalRouteState'
-import type { AppRoute, LineMapRuntimeState, RouteControlMode, TrainCommand, TrainState } from '../../types'
+import type { AppRoute, LineMapRuntimeState, RouteControlMode, RouteFleetStatus, TrainCommand, TrainState } from '../../types'
 
 const BODY_TOP = 180
 // The map frame (.line-map-body-viewport in App.css): menus and dialogs opened
@@ -104,6 +106,8 @@ type LineMapMonitorDomProps = {
   alarmTotal: number
   callLog?: readonly CommsLogEntry[]
   children?: ReactNode
+  // Trains standing with their doors open: their platform door bar shows open.
+  doorsOpenTrainIds?: ReadonlySet<string>
   // Trains the operator has put on hold (timetable state H>).
   heldTrainIds?: ReadonlySet<string>
   psdFaultPlatform?: { station: string; track: 'NB' | 'SB' }
@@ -121,10 +125,14 @@ type LineMapMonitorDomProps = {
   onPointerMove: (event: ReactPointerEvent<HTMLDivElement>) => void
   onPointerUp: (event: ReactPointerEvent<HTMLDivElement>) => void
   onSetRouteControlMode: (panelCode: string, mode: RouteControlMode) => void
+  // How many map units the window shows across (it fills the browser width).
+  onViewWidthChange?: (viewWidth: number) => void
   onWheel: (event: ReactWheelEvent<HTMLDivElement>) => void
   panX: number
   routeAutomationStatus: string
   routeControlModes: Record<string, RouteControlMode>
+  // Set + Fleet routes keep their signal white with a train past it.
+  routeFleetStatuses?: Readonly<Record<string, RouteFleetStatus>>
   selectedTrain?: TrainState
   selectedTrainId: string
   trainOccupancyRouteSegments?: LineMapRuntimeState['routeSegments']
@@ -314,7 +322,7 @@ function isRouteNumberAnnotation(annotation: SchematicAnnotation) {
   return annotation.railLabel
 }
 
-function shouldHideSeamRouteNumber(annotation: SchematicAnnotation, panX: number) {
+function shouldHideSeamRouteNumber(annotation: SchematicAnnotation, panX: number, viewWidth: number) {
   if (!isRouteNumberAnnotation(annotation)) {
     return false
   }
@@ -357,12 +365,12 @@ function shouldHideSeamRouteNumber(annotation: SchematicAnnotation, panX: number
     return (
       annotation.x >= overlap.previousMinX
       && annotation.x < overlap.nextStart
-      && panX > overlap.nextX - MONITOR_WIDTH
+      && panX > overlap.nextX - viewWidth
     )
   })
 }
 
-function shouldHideSeamSignal(signal: LineMapSignalData, panX: number) {
+function shouldHideSeamSignal(signal: LineMapSignalData, panX: number, viewWidth: number) {
   if ('seamVisible' in signal && signal.seamVisible) {
     return false
   }
@@ -371,7 +379,7 @@ function shouldHideSeamSignal(signal: LineMapSignalData, panX: number) {
     signal.x >= overlap.previousMinX
     && signal.x < overlap.nextStart
     && (overlap.labels as readonly string[]).includes(signal.label)
-    && panX > overlap.nextFirstX - MONITOR_WIDTH
+    && panX > overlap.nextFirstX - viewWidth
   ))
 }
 
@@ -399,6 +407,7 @@ export default function LineMapMonitorDom({
   alarmTotal,
   callLog,
   children,
+  doorsOpenTrainIds,
   heldTrainIds,
   psdFaultPlatform,
   lineMap,
@@ -415,15 +424,18 @@ export default function LineMapMonitorDom({
   onPointerMove,
   onPointerUp,
   onSetRouteControlMode,
+  onViewWidthChange,
   onWheel,
   panX,
   routeAutomationStatus,
   routeControlModes,
+  routeFleetStatuses,
   selectedTrainId,
   trainOccupancyRouteSegments = {},
   trains,
 }: LineMapMonitorDomProps) {
   const [scale, setScale] = useState(1)
+  const [viewWidth, setViewWidth] = useState(MONITOR_WIDTH)
   const rootRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -433,7 +445,14 @@ export default function LineMapMonitorDom({
       return undefined
     }
 
-    const updateScale = () => setScale(root.clientWidth / MONITOR_WIDTH)
+    // The scale comes from the height: a wider window shows more of the
+    // line at the same size (Haziq, 17 Dec 2026).
+    const updateScale = () => {
+      const nextScale = root.clientHeight > 0 ? root.clientHeight / MONITOR_HEIGHT : 1
+
+      setScale(nextScale)
+      setViewWidth(Math.max(MONITOR_WIDTH, root.clientWidth / nextScale))
+    }
     const observer = new ResizeObserver(updateScale)
 
     updateScale()
@@ -449,7 +468,7 @@ export default function LineMapMonitorDom({
       return { x: 0, y: 0 }
     }
 
-    const unitsPerPixel = MONITOR_WIDTH / bounds.width
+    const unitsPerPixel = MONITOR_HEIGHT / bounds.height
 
     return {
       x: (event.clientX - bounds.left) * unitsPerPixel,
@@ -462,7 +481,7 @@ export default function LineMapMonitorDom({
 
     onOpenTrainMenu(
       train.id,
-      clamp(point.x + 8, 8, MONITOR_WIDTH - 540 - 8),
+      clamp(point.x + 8, 8, viewWidth - 540 - 8),
       clamp(point.y + 8, BODY_TOP + 4, MONITOR_HEIGHT - 196 - 8),
     )
   }
@@ -472,7 +491,7 @@ export default function LineMapMonitorDom({
 
     onOpenSignalMenu(
       signal,
-      clamp(point.x + 8, 8, MONITOR_WIDTH - 380 - 8),
+      clamp(point.x + 8, 8, viewWidth - 380 - 8),
       clamp(point.y + 8, BODY_TOP + 4, MONITOR_HEIGHT - 220 - 8),
     )
   }
@@ -489,11 +508,17 @@ export default function LineMapMonitorDom({
     }
   }
 
+  useEffect(() => {
+    onViewWidthChange?.(viewWidth)
+  }, [onViewWidthChange, viewWidth])
+
   const surfaceStyle = {
     '--line-map-scale': String(scale),
     '--line-map-pan': `${Math.round(panX)}px`,
+    '--line-map-view-width': `${viewWidth}px`,
   } as CSSProperties
   const visibleTrains = trains.filter((train) => train.lineMapVisible !== false)
+  const railLineMap = createRailPaintLineMap(lineMap, trains)
   const trainMarkerOffsets = createTrainMarkerOffsets(visibleTrains)
   return (
     <div
@@ -522,13 +547,17 @@ export default function LineMapMonitorDom({
         <div className="line-map-body-viewport">
           <div className="line-map-body-world">
             <LineMapSchematicBase
+              doorsOpenTrainIds={doorsOpenTrainIds}
               heldTrainIds={heldTrainIds}
               lineMap={lineMap}
               psdFaultPlatform={psdFaultPlatform}
+              railLineMap={railLineMap}
               onCommand={onCommand}
               onOpenSignalMenu={openSignalMenuAtPointer}
               panX={panX}
               routeControlModes={routeControlModes}
+              viewWidth={viewWidth}
+              routeFleetStatuses={routeFleetStatuses}
               trainOccupancyRouteSegments={trainOccupancyRouteSegments}
               onSetRouteControlMode={onSetRouteControlMode}
               trains={visibleTrains}
@@ -598,27 +627,37 @@ function LineMapHeaderDom({
 }
 
 function LineMapSchematicBase({
+  doorsOpenTrainIds,
   heldTrainIds,
   lineMap,
   psdFaultPlatform,
   onCommand,
   onOpenSignalMenu,
   panX,
+  railLineMap,
   routeControlModes,
+  routeFleetStatuses,
   trainOccupancyRouteSegments,
   onSetRouteControlMode,
   trains,
+  viewWidth,
 }: {
+  doorsOpenTrainIds?: ReadonlySet<string>
   heldTrainIds?: ReadonlySet<string>
   lineMap: LineMapRuntimeState
   psdFaultPlatform?: { station: string; track: 'NB' | 'SB' }
   onCommand: (command: TrainCommand, station: string) => void
   onOpenSignalMenu: (event: ReactMouseEvent<HTMLElement>, signal: LineMapSignalData) => void
   panX: number
+  // Rails are drawn from this (one red block per train); signals, platforms
+  // and every rule read lineMap.
+  railLineMap: LineMapRuntimeState
   routeControlModes: Record<string, RouteControlMode>
+  routeFleetStatuses?: Readonly<Record<string, RouteFleetStatus>>
   trainOccupancyRouteSegments: LineMapRuntimeState['routeSegments']
   onSetRouteControlMode: (panelCode: string, mode: RouteControlMode) => void
   trains: readonly TrainState[]
+  viewWidth: number
 }) {
   const [routeModeMenu, setRouteModeMenu] = useState<{
     panelCode: string
@@ -683,12 +722,15 @@ function LineMapSchematicBase({
     setRouteModeConfirmation(null)
   }
 
+  // Signal lamps are red behind a train still in the section past them.
+  const trainHeadSegmentIds = new Set(getTrainHeadSegmentIds(trains, lineMap).values())
+
   return (
     <div className="line-map-schematic-base">
       {sectionDividers.map((x) => <span className="line-map-section-divider" key={x} style={{ left: x }} />)}
       {mapTitleData.map((title) => <MapTitle key={`${title.x}-${title.y}`} title={title} />)}
       {branchData.map((x) => <BranchGuide key={x} x={x} />)}
-      <TranslucentTrackGuides lineMap={lineMap} trainOccupancyRouteSegments={trainOccupancyRouteSegments} />
+      <TranslucentTrackGuides lineMap={railLineMap} trainOccupancyRouteSegments={trainOccupancyRouteSegments} />
       {staticTrackPieces.map((piece) => (
         <StaticTrackPiece key={piece.id} piece={piece} />
       ))}
@@ -697,7 +739,7 @@ function LineMapSchematicBase({
         <StaticTrackBoundary boundary={boundary} key={boundary.id} />
       ))}
       {routeSegmentData.filter((segment) => segment.id === 'bgk-p603').map((segment) => (
-        <RouteSegmentBase bodyOnly key={segment.id} lineMap={lineMap} segment={segment} state={getRouteSegmentState(segment, lineMap)} trainOccupancyRouteSegments={trainOccupancyRouteSegments} />
+        <RouteSegmentBase bodyOnly key={segment.id} lineMap={railLineMap} segment={segment} state={getRouteSegmentState(segment, railLineMap)} trainOccupancyRouteSegments={trainOccupancyRouteSegments} />
       ))}
       {routeSegmentData.filter((segment) => (
         segment.id === 'section02-middle-turnback'
@@ -705,19 +747,19 @@ function LineMapSchematicBase({
         || segment.id === 'bgk-rt1'
         || segment.id === 'bgk-651'
       )).map((segment) => (
-        <RouteSegmentBase key={segment.id} lineMap={lineMap} segment={segment} state={getRouteSegmentState(segment, lineMap)} trainOccupancyRouteSegments={trainOccupancyRouteSegments} />
+        <RouteSegmentBase key={segment.id} lineMap={railLineMap} segment={segment} state={getRouteSegmentState(segment, railLineMap)} trainOccupancyRouteSegments={trainOccupancyRouteSegments} />
       ))}
       {upperTrackPieces.map((piece, index) => (
-        <TrackPiece key={`upper-${index}`} lineMap={lineMap} piece={piece} track="upper" trainOccupancyRouteSegments={trainOccupancyRouteSegments} y={getTrackY(piece.x, 'upper')} />
+        <TrackPiece key={`upper-${index}`} lineMap={railLineMap} piece={piece} track="upper" trainOccupancyRouteSegments={trainOccupancyRouteSegments} y={getTrackY(piece.x, 'upper')} />
       ))}
-      <ShapedUpperTrackPieces lineMap={lineMap} trainOccupancyRouteSegments={trainOccupancyRouteSegments} />
+      <ShapedUpperTrackPieces lineMap={railLineMap} trainOccupancyRouteSegments={trainOccupancyRouteSegments} />
       <UpperTrackCrossingMasks />
       <UpperTrackEdgeStrips />
       {lowerTrackPieces.map((piece, index) => (
-        <TrackPiece key={`lower-${index}`} lineMap={lineMap} piece={piece} track="lower" trainOccupancyRouteSegments={trainOccupancyRouteSegments} y={getTrackY(piece.x, 'lower')} />
+        <TrackPiece key={`lower-${index}`} lineMap={railLineMap} piece={piece} track="lower" trainOccupancyRouteSegments={trainOccupancyRouteSegments} y={getTrackY(piece.x, 'lower')} />
       ))}
       <LowerTrackEdgeStrips />
-      <OverlayTrackGuides lineMap={lineMap} trainOccupancyRouteSegments={trainOccupancyRouteSegments} />
+      <OverlayTrackGuides lineMap={railLineMap} trainOccupancyRouteSegments={trainOccupancyRouteSegments} />
       {routeSegmentData.filter((segment) => (
         segment.id !== 'bgk-p603'
         && segment.id !== 'section02-middle-turnback'
@@ -725,7 +767,7 @@ function LineMapSchematicBase({
         && segment.id !== 'bgk-rt1'
         && segment.id !== 'bgk-651'
       )).map((segment) => (
-        <RouteSegmentBase key={segment.id} lineMap={lineMap} segment={segment} state={getRouteSegmentState(segment, lineMap)} trainOccupancyRouteSegments={trainOccupancyRouteSegments} />
+        <RouteSegmentBase key={segment.id} lineMap={railLineMap} segment={segment} state={getRouteSegmentState(segment, railLineMap)} trainOccupancyRouteSegments={trainOccupancyRouteSegments} />
       ))}
       {atcData.map((atc) => <AtcPanel key={atc.label} atc={atc} />)}
       {cycleData.map((cycle) => (
@@ -734,7 +776,8 @@ function LineMapSchematicBase({
       {platformData.map((platform) => (
         <PlatformPanel
           faultTrack={psdFaultPlatform?.station === platform.code ? psdFaultPlatform.track : undefined}
-          heldTracks={getHeldPlatformTracks(platform, trains, heldTrainIds)}
+          doorsOpenTracks={getPlatformTracksWithTrains(platform, trains, doorsOpenTrainIds)}
+          heldTracks={getPlatformTracksWithTrains(platform, trains, heldTrainIds)}
           key={platform.code}
           lineMap={lineMap}
           platform={platform}
@@ -753,7 +796,7 @@ function LineMapSchematicBase({
       ))}
       {routeModeMenu ? (
         <RouteModeCascadeMenu
-          frameRight={panX + MONITOR_WIDTH}
+          frameRight={panX + viewWidth}
           onClose={closeRouteModeOverlays}
           onSelectMode={(mode) => requestRouteModeChange(routeModeMenu.panelCode, mode, routeModeMenu.x, routeModeMenu.y)}
           panelCode={routeModeMenu.panelCode}
@@ -764,6 +807,7 @@ function LineMapSchematicBase({
       {routeModeConfirmation ? (
         <RouteModeConfirmationDialog
           frameLeft={panX}
+          frameWidth={viewWidth}
           mode={routeModeConfirmation.mode}
           onCancel={() => setRouteModeConfirmation(null)}
           onConfirm={confirmRouteModeChange}
@@ -781,12 +825,12 @@ function LineMapSchematicBase({
         GH
       </button>
       {upperSignals.map((signal) => (
-        shouldHideSeamSignal(signal, panX)
+        shouldHideSeamSignal(signal, panX, viewWidth)
           ? null
-          : <SignalMarker key={`u-${signal.x}-${signal.label}`} lineMap={lineMap} onOpenSignalMenu={onOpenSignalMenu} signal={signal} y={getSignalY(signal, 'upper')} />
+          : <SignalMarker key={`u-${signal.x}-${signal.label}`} lineMap={lineMap} onOpenSignalMenu={onOpenSignalMenu} routeFleetStatuses={routeFleetStatuses} signal={signal} trainHeadSegmentIds={trainHeadSegmentIds} y={getSignalY(signal, 'upper')} />
       ))}
       {lowerSignals.map((signal) => (
-        shouldHideSeamSignal(signal, panX)
+        shouldHideSeamSignal(signal, panX, viewWidth)
           ? null
           : (
             <SignalMarker
@@ -794,7 +838,9 @@ function LineMapSchematicBase({
               lineMap={lineMap}
               lower={getSignalTrack(signal, 'lower') === 'lower'}
               onOpenSignalMenu={onOpenSignalMenu}
+              routeFleetStatuses={routeFleetStatuses}
               signal={signal}
+              trainHeadSegmentIds={trainHeadSegmentIds}
               y={getSignalY(signal, 'lower')}
             />
           )
@@ -819,7 +865,7 @@ function LineMapSchematicBase({
         </span>
       ))}
       {schematicAnnotations.map((annotation) => {
-        if (shouldHideSeamRouteNumber(annotation, panX)) {
+        if (shouldHideSeamRouteNumber(annotation, panX, viewWidth)) {
           return null
         }
 
@@ -1216,8 +1262,11 @@ function getTrackGuideRailVisualPaint(
     color: DEFAULT_RAIL_VISUAL_PAINT.color,
     opacity: isOverlayTrackGuide(guide) ? DEFAULT_RAIL_VISUAL_PAINT.opacity : undefined,
   }
+  const crossoverPaint = routeRailId === 'rail-1115'
+    ? resolvePgc1115CrossoverPaint({ guideId: guide.id, lineMap, modelPaint, trainOccupancyRouteSegments })
+    : undefined
 
-  return resolveRailVisualPaint({
+  return crossoverPaint ?? resolveRailVisualPaint({
     lineMap,
     railId: routeRailId,
     modelPaint,
@@ -1954,19 +2003,19 @@ function getPlatformGreenClassName(status?: LineMapRuntimeState['platformDoorSta
 // track is northbound.
 const PLATFORM_TRAIN_RADIUS = 40
 
-function getHeldPlatformTracks(
+function getPlatformTracksWithTrains(
   platform: (typeof platformData)[number],
   trains: readonly TrainState[],
-  heldTrainIds: ReadonlySet<string> | undefined,
+  trainIds: ReadonlySet<string> | undefined,
 ) {
   const tracks = new Set<'NB' | 'SB'>()
 
-  if (!heldTrainIds?.size) {
+  if (!trainIds?.size) {
     return tracks
   }
 
   trains.forEach((train) => {
-    if (heldTrainIds.has(train.id) && Math.abs(train.x - platform.x) <= PLATFORM_TRAIN_RADIUS) {
+    if (trainIds.has(train.id) && Math.abs(train.x - platform.x) <= PLATFORM_TRAIN_RADIUS) {
       tracks.add(getTrainMapArrowLane(train) === 'upper' ? 'NB' : 'SB')
     }
   })
@@ -1975,19 +2024,22 @@ function getHeldPlatformTracks(
 }
 
 function PlatformPanel({
+  doorsOpenTracks,
   faultTrack,
   heldTracks,
   lineMap,
   platform,
 }: {
+  // The door bar shows open while a train stands there with its doors open.
+  doorsOpenTracks: ReadonlySet<'NB' | 'SB'>
   faultTrack?: 'NB' | 'SB'
   // Platform hold (PH) lights while a held train is at that platform.
   heldTracks: ReadonlySet<'NB' | 'SB'>
   lineMap: LineMapRuntimeState
   platform: (typeof platformData)[number]
 }) {
-  const northDoorStatus = lineMap.platformDoorStates[`${platform.code}-NB`]?.status
-  const southDoorStatus = lineMap.platformDoorStates[`${platform.code}-SB`]?.status
+  const northDoorStatus = doorsOpenTracks.has('NB') ? 'CYCLING' : lineMap.platformDoorStates[`${platform.code}-NB`]?.status
+  const southDoorStatus = doorsOpenTracks.has('SB') ? 'CYCLING' : lineMap.platformDoorStates[`${platform.code}-SB`]?.status
   const showCdLabel = !['DBG', 'SKG', 'PGL', 'PGC'].includes(platform.code)
 
   return (
@@ -2198,6 +2250,7 @@ function RouteModeCascadeMenu({
 
 function RouteModeConfirmationDialog({
   frameLeft,
+  frameWidth,
   mode,
   onCancel,
   onConfirm,
@@ -2206,6 +2259,7 @@ function RouteModeConfirmationDialog({
   y,
 }: {
   frameLeft: number
+  frameWidth: number
   mode: RouteControlMode
   onCancel: () => void
   onConfirm: () => void
@@ -2220,7 +2274,7 @@ function RouteModeConfirmationDialog({
   const left = clamp(
     x - 60,
     frameLeft + FRAME_MARGIN,
-    frameLeft + MONITOR_WIDTH - ROUTE_MODE_CONFIRMATION_WIDTH - FRAME_MARGIN,
+    frameLeft + frameWidth - ROUTE_MODE_CONFIRMATION_WIDTH - FRAME_MARGIN,
   )
   const top = clamp(Math.max(150, y - 150), FRAME_MARGIN, BODY_HEIGHT - height - FRAME_MARGIN)
 
@@ -2267,13 +2321,17 @@ function SignalMarker({
   lineMap,
   lower = false,
   onOpenSignalMenu,
+  routeFleetStatuses,
   signal,
+  trainHeadSegmentIds,
   y,
 }: {
   lineMap: LineMapRuntimeState
   lower?: boolean
   onOpenSignalMenu: (event: ReactMouseEvent<HTMLElement>, signal: LineMapSignalData) => void
+  routeFleetStatuses?: Readonly<Record<string, RouteFleetStatus>>
   signal: LineMapSignalData
+  trainHeadSegmentIds: ReadonlySet<string>
   y: number
 }) {
   const track = getSignalTrack(signal, lower ? 'lower' : 'upper')
@@ -2285,7 +2343,7 @@ function SignalMarker({
   const orientationClass = signal.label === 'S653' || signal.label === 'S655' ? 'line-map-signal--s653-orientation' : ''
   const lineFlipClass = signal.label === 'S655' ? 'line-map-signal--s655-flipped-line' : ''
   const signalId = getSignalDomId(signal)
-  const lampTone = getSignalRouteLampTone(signal, lineMap)
+  const lampTone = getSignalRouteLampTone(signal, lineMap, routeFleetStatuses, trainHeadSegmentIds)
   const [nonControllableSignalStartX, nonControllableSignalEndX] = NON_CONTROLLABLE_SIGNAL_X_BOUNDS
   const isNonControllable = typeof nonControllableSignalStartX === 'number'
     && typeof nonControllableSignalEndX === 'number'

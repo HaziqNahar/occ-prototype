@@ -271,12 +271,8 @@ function validateTimetableRoutePathDefinition(
   validateTimetableRoutePathBackedBySignalRoutes(routePath, routeDefinitions, issues)
 
   if (routePath.disallowGuideRails) {
-    const allowedLaunchGuideRailIds = routePath.signalRouteRefs?.includes('Route R655_617')
-      ? new Set(['rail-P609', 'rail-P611'])
-      : new Set<string>()
-
     routePath.steps.forEach((step) => {
-      if (isTimetableIneligibleGuideRailId(step.segmentId) && !allowedLaunchGuideRailIds.has(step.segmentId)) {
+      if (isTimetableIneligibleGuideRailId(step.segmentId)) {
         issues.push(`${routePath.id} timetable path must not include guide rail ${step.segmentId}`)
       }
     })
@@ -309,7 +305,9 @@ function validateTimetableRoutePathBackedBySignalRoutes(
   const expectedSegmentIds = compactAdjacentIds(backingRouteDefinitions.flatMap((routeDefinition) => (
     routeDefinition.realSegmentIds.filter((segmentId) => isTimetableRouteSegmentAllowed(routePath, segmentId))
   )))
-  const actualSegmentIds = routePath.steps.map((step) => step.segmentId)
+  const actualSegmentIds = routePath.steps
+    .slice(routePath.stepsOutsideSignalRoutes?.leading ?? 0, routePath.steps.length - (routePath.stepsOutsideSignalRoutes?.trailing ?? 0))
+    .map((step) => step.segmentId)
 
   if (expectedSegmentIds.length === 0 || actualSegmentIds.length === 0) {
     return

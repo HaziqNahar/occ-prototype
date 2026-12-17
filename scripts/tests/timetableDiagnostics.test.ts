@@ -28,7 +28,7 @@ function timetableRow(overrides: Partial<TimetableRow> = {}): TimetableRow {
 
 {
   const diagnostics = createTimetableRouteDiagnostics({
-    now: new Date(2026, 0, 1, 10, 6, 0),
+    now: new Date('2026-01-01T10:06:00+08:00'),
     routeControlModes: {},
     rows: [timetableRow()],
   })
@@ -45,7 +45,7 @@ function timetableRow(overrides: Partial<TimetableRow> = {}): TimetableRow {
 
 {
   const diagnostics = createTimetableRouteDiagnostics({
-    now: new Date(2026, 0, 1, 10, 6, 0),
+    now: new Date('2026-01-01T10:06:00+08:00'),
     routeControlModes: { SKG: 'OCCM' },
     rows: [timetableRow()],
   })
@@ -64,7 +64,7 @@ function timetableRow(overrides: Partial<TimetableRow> = {}): TimetableRow {
 
 {
   const diagnostics = createTimetableRouteDiagnostics({
-    now: new Date(2026, 0, 1, 10, 6, 0),
+    now: new Date('2026-01-01T10:06:00+08:00'),
     routeControlModes: {},
     rows: [timetableRow()],
   })

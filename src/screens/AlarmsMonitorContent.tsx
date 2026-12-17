@@ -6,7 +6,10 @@ import { ScadaDomButton } from '../components/LegacyScadaFooter'
 import ScadaDomSurface from '../components/ScadaDomSurface'
 import ScadaFooter from '../components/ScadaFooter'
 import { AlarmCallsHeaderDom, StationRibbon } from '../components/MonitorAlarmCalls'
-import { getAlarmBannerRows, getAlarmSummaryCounts } from '../sessionState'
+import { NOT_IN_SIMULATOR } from '../scadaUnavailable'
+import { getAlarmBannerRows, getAlarmSummaryCounts, getAlarmTotalTitle, isReferenceAlarm, REFERENCE_ALARM_TEXT } from '../sessionState'
+import { getRunWindowsKey } from '../runWindows'
+import { getMonitorCommandBlockedReason } from '../session-commands/runGuards'
 import { getAlarmRowKey } from '../session-commands/types'
 import type { AlarmSummaryRow } from '../types'
 import type { MonitorScreenProps } from './monitorScreenTypes'
@@ -19,8 +22,9 @@ export default function AlarmsMonitorContent({
   // As at the OCC, nothing is selected until the operator clicks a row. Kept by
   // row key: new alarms are added at the top, which moves every row down.
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
-  const [activeTab, setActiveTab] = useState<'Archives' | 'Events' | 'Alarms'>('Alarms')
-  const [statusNote, setStatusNote] = useState('Live alarm summary ready')
+  // Only the live alarm list is built (OCC-14): Archives and Events stay on
+  // the layout, disabled. The line under the table says what just happened.
+  const [statusNote, setStatusNote] = useState('')
   const [commsChannel, setCommsChannel] = useState<CommsChannel | null>(null)
   const callLog = useMemo(() => getCommsLog(session.evidenceLog), [session.evidenceLog])
   const liveRows = rows.map((row, originalIndex) => ({ originalIndex, row }))
@@ -53,7 +57,7 @@ export default function AlarmsMonitorContent({
     }
 
     setSelectedKey(getAlarmRowKey(entry.row))
-    setStatusNote(`Live alarm row ${index + 1} selected: ${entry.row.asset}`)
+    setStatusNote(`Selected: ${entry.row.asset}`)
   }
 
   // The server decides whether this acknowledges the scenario's incident alarm,
@@ -94,23 +98,15 @@ export default function AlarmsMonitorContent({
     )
   }
 
-  const cycleAlarmFilter = () => {
-    const tabs: Array<typeof activeTab> = ['Alarms', 'Events', 'Archives']
-    const nextTab = tabs[(tabs.indexOf(activeTab) + 1) % tabs.length]
-
-    setActiveTab(nextTab)
-    setStatusNote(`Filter applied: ${nextTab}`)
-  }
-
   const printAlarmSummary = () => {
-    setStatusNote('Print requested for live alarm summary')
+    setStatusNote('')
     window.print()
   }
 
   return (
     <ScadaDomSurface
       className="scada-dom-root--alarms"
-      title={`${activeTab} | ${statusNote} | ${selectedRow ? selectedRow.asset : 'No live alarm selected'} | ${notAcknowledged} pending`}
+      title={`Alarms | ${statusNote ? `${statusNote} | ` : ''}${selectedRow ? selectedRow.asset : 'No live alarm selected'} | ${notAcknowledged} pending`}
     >
       <AlarmCallsHeaderDom
         alarmBannerRows={getAlarmBannerRows(rows)}
@@ -127,14 +123,12 @@ export default function AlarmsMonitorContent({
         <div className="alarm-dom-tabs" role="tablist">
           {(['Archives', 'Events', 'Alarms'] as const).map((tab) => (
             <button
-              aria-selected={activeTab === tab}
-              className={activeTab === tab ? 'is-active' : ''}
+              aria-selected={tab === 'Alarms'}
+              className={tab === 'Alarms' ? 'is-active' : ''}
+              disabled={tab !== 'Alarms'}
               key={tab}
-              onClick={() => {
-                setActiveTab(tab)
-                setStatusNote(`${tab} tab selected`)
-              }}
               role="tab"
+              title={tab === 'Alarms' ? undefined : NOT_IN_SIMULATOR}
               type="button"
             >
               {tab}
@@ -142,13 +136,13 @@ export default function AlarmsMonitorContent({
           ))}
         </div>
         <div className="alarm-dom-controls">
-          <label>Total <output>{alarmTotal}</output></label>
+          <label title={getAlarmTotalTitle(rows)}>Total <output>{alarmTotal}</output></label>
           <label>Not Acknowledged <output>{notAcknowledged}</output></label>
           <ScadaDomButton label="Ack. all" onClick={acknowledgeAll} />
           <ScadaDomButton label="Ack. selection" onClick={acknowledgeSelected} />
           <ScadaDomButton label="Unselect alarms" onClick={() => { setSelectedKey(null); setStatusNote('Alarm selection cleared') }} />
           <ScadaDomButton label="Help" onClick={() => setStatusNote('Select a live row, then acknowledge or inspect it.')} />
-          <ScadaDomButton label="Filter..." onClick={cycleAlarmFilter} />
+          <ScadaDomButton disabled label="Filter..." title={NOT_IN_SIMULATOR} />
           <ScadaDomButton label="Print" onClick={printAlarmSummary} />
           <ScadaDomButton label="Close" onClick={() => onNavigate('/')} />
           <label className="alarm-dom-sort">Sort column <output>TIMESTAMP - Descending</output></label>
@@ -171,14 +165,16 @@ export default function AlarmsMonitorContent({
             }
 
             const isSelected = liveRows[selectedIndex]?.originalIndex === entry.originalIndex
+            const reference = isReferenceAlarm(entry.row)
 
             return (
               <button
                 aria-pressed={isSelected}
-                className={`alarm-dom-row alarm-dom-row--data ${rowToneClass(entry.row.tone)} ${isSelected ? 'is-selected' : ''}`}
+                className={`alarm-dom-row alarm-dom-row--data ${rowToneClass(entry.row.tone)} ${isSelected ? 'is-selected' : ''} ${reference ? 'is-reference' : ''}`}
                 key={`${entry.originalIndex}-${entry.row.timestamp}-${entry.row.asset}-${entry.row.description}`}
                 onClick={() => selectAlarmRow(index)}
                 role="row"
+                title={reference ? REFERENCE_ALARM_TEXT : undefined}
                 type="button"
               >
                 <span>{entry.row.ack}</span>
@@ -198,13 +194,15 @@ export default function AlarmsMonitorContent({
         {liveRows.length === 0 ? (
           <div className="alarm-dom-empty">No live alarm rows yet. Confirm a command on Monitor 02 to populate this table.</div>
         ) : null}
-        <div className="alarm-dom-status">{statusNote}</div>
+        {statusNote && <div aria-live="polite" className="alarm-dom-status" role="status" title={statusNote}>{statusNote}</div>}
       </section>
       {commsChannel && (
         <CommsDialog
           channel={commsChannel}
+          key={getRunWindowsKey(session)}
           onClose={() => setCommsChannel(null)}
-          onSend={(request) => void dispatch({ request, type: 'LOG_CALL' })}
+          onSend={(request) => dispatch({ request, type: 'LOG_CALL' })}
+          sendBlockedReason={getMonitorCommandBlockedReason(session)}
           selectedTrainId={session.selectedTrainId}
           trainIds={session.trains.map((train) => train.id)}
         />

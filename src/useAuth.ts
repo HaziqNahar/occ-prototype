@@ -15,6 +15,10 @@ export type AuthState =
   | { status: 'signed-in'; token: string; user: PublicUser }
   | { status: 'unreachable' }
 
+// Written when this browser's account changes (its password), so the other
+// windows reload it.
+const ACCOUNT_CHANGED_KEY = 'occ.auth.changed.v1'
+
 async function loadAuthState(): Promise<AuthState> {
   if (getOccBackendBaseUrl() === null) {
     return { status: 'local' }
@@ -52,7 +56,7 @@ export function useAuth() {
     reload()
 
     const handleStorage = (event: StorageEvent) => {
-      if (event.key === AUTH_TOKEN_KEY || event.key === null) {
+      if (event.key === AUTH_TOKEN_KEY || event.key === ACCOUNT_CHANGED_KEY || event.key === null) {
         reload()
       }
     }
@@ -80,6 +84,31 @@ export function useAuth() {
     return result.user
   }, [])
 
+  // Your own password; the account comes back without the first sign-in mark.
+  const changePassword = useCallback(async (currentPassword: string, newPassword: string) => {
+    const result = await authApi.changePassword(currentPassword, newPassword)
+    const token = readAuthToken()
+
+    if (token) {
+      setState({ status: 'signed-in', token, user: result.user })
+    }
+
+    // The other windows of this browser keep the same sign-in: tell them the
+    // account changed (they may be waiting on a first sign-in change).
+    try {
+      localStorage.setItem(ACCOUNT_CHANGED_KEY, String(Date.now()))
+    } catch {
+      // Without storage the other windows catch up when reloaded.
+    }
+
+    return result.user
+  }, [])
+
+  // A name changed on People: the sidebar shows it at once.
+  const updateUser = useCallback((user: PublicUser) => {
+    setState((current) => (current.status === 'signed-in' && current.user.id === user.id ? { ...current, user } : current))
+  }, [])
+
   const signOut = useCallback(async () => {
     const token = readAuthToken()
 
@@ -103,5 +132,5 @@ export function useAuth() {
     return () => onSignInRejected(null)
   }, [handleSignedOut])
 
-  return { handleSignedOut, reload, setup, signIn, signOut, state }
+  return { changePassword, handleSignedOut, reload, setup, signIn, signOut, state, updateUser }
 }

@@ -1,3 +1,4 @@
+import { serverNowMs } from '../../serverTime'
 import type {
   LineMapRouteSegmentState,
   LineMapRouteSegmentStatus,
@@ -18,7 +19,7 @@ export function createLineMapRouteSegmentState(
     segmentId,
     status,
     trainId: options.trainId ?? '',
-    updatedAt: options.updatedAt ?? Date.now(),
+    updatedAt: options.updatedAt ?? serverNowMs(),
   }
 }
 
@@ -27,7 +28,7 @@ export function createLineMapRouteSegmentStates(
   status: LineMapRouteSegmentStatus,
   options: LineMapRouteSegmentStateOptions = {},
 ): LineMapRuntimeState['routeSegments'] {
-  const updatedAt = options.updatedAt ?? Date.now()
+  const updatedAt = options.updatedAt ?? serverNowMs()
   const routeSegments: LineMapRuntimeState['routeSegments'] = {}
 
   setLineMapRouteSegmentStates(routeSegments, segmentIds, status, {
@@ -53,7 +54,7 @@ export function setLineMapRouteSegmentStates(
   status: LineMapRouteSegmentStatus,
   options: LineMapRouteSegmentStateOptions = {},
 ) {
-  const updatedAt = options.updatedAt ?? Date.now()
+  const updatedAt = options.updatedAt ?? serverNowMs()
 
   segmentIds.forEach((segmentId) => {
     setLineMapRouteSegmentState(routeSegments, segmentId, status, {

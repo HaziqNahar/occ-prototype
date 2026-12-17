@@ -1,6 +1,9 @@
 import { useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
+import { UNAVAILABLE_REASON } from '../../commandResult'
+import type { CommandOutcome } from '../../commandResult'
 import type { TrainState } from '../../types'
+import { useCommandResult } from '../../useCommandResult'
 import {
   ARRIVAL_TIME_STATION_MENU_OPTIONS,
   ARRIVAL_TIME_STATION_SCROLL_TRACK_HEIGHT,
@@ -12,6 +15,8 @@ import {
 import usePopupDrag from './usePopupDrag'
 import Win98HtmlButton from './Win98HtmlButton'
 
+const HOLD_RELEASE_UNAVAILABLE_REASON = 'Hold release is not available in this simulator.'
+
 function TrainHoldDialog({
   currentDirection,
   onApply,
@@ -19,7 +24,9 @@ function TrainHoldDialog({
   train,
 }: {
   currentDirection: 'NB' | 'SB'
-  onApply: (message: string) => void
+  // Sends the hold request; resolves with the server's answer. The dialog
+  // closes only when it is accepted, and otherwise shows the reason.
+  onApply: (label: string) => Promise<CommandOutcome>
   onClose: () => void
   train: TrainState
 }) {
@@ -33,8 +40,9 @@ function TrainHoldDialog({
   const [platformDropdownOpen, setPlatformDropdownOpen] = useState(false)
   const [platformScrollIndex, setPlatformScrollIndex] = useState(0)
   const [platformScrollDrag, setPlatformScrollDrag] = useState<{ startIndex: number; startY: number } | null>(null)
-  const [holdStatus, setHoldStatus] = useState<'Request' | 'Release'>('Request')
-  const [status, setStatus] = useState('')
+  // Request only: the simulator has no hold release (OCC-05). Release stays
+  // on screen, disabled, with the reason.
+  const command = useCommandResult()
   const stationOptions = ARRIVAL_TIME_STATION_MENU_OPTIONS
   const platformOptions = getPlatformSidingMenuOptions(station, currentDirection)
   const stationScrollMax = Math.max(0, stationOptions.length - ARRIVAL_TIME_STATION_VISIBLE_ROWS)
@@ -151,12 +159,14 @@ function TrainHoldDialog({
     setPlatformScroll(platformScrollDrag.startIndex + Math.round(dragRatio * platformScrollMax))
   }
 
-  const applyTrainHold = () => {
+  const applyTrainHold = async () => {
     const target = [station, platformSiding].filter(Boolean).join(' ')
-    const nextStatus = `Train hold ${holdStatus.toLowerCase()}${target ? ` ${target}` : ''}\nCommand successful`
+    const label = `Train hold request${target ? ` ${target}` : ''}`
+    const outcome = await command.run(label, () => onApply(label))
 
-    onApply(nextStatus)
-    onClose()
+    if (outcome.accepted) {
+      onClose()
+    }
   }
 
   return (
@@ -315,18 +325,19 @@ function TrainHoldDialog({
             <legend>Hold Status</legend>
             <label className="arrival-time-dialog__radio train-hold-dialog__radio">
               <input
-                checked={holdStatus === 'Request'}
+                checked
                 name="train-hold-status"
-                onChange={() => setHoldStatus('Request')}
+                readOnly
                 type="radio"
               />
               <span>Request</span>
             </label>
-            <label className="arrival-time-dialog__radio train-hold-dialog__radio">
+            <label className="arrival-time-dialog__radio train-hold-dialog__radio is-disabled" title={HOLD_RELEASE_UNAVAILABLE_REASON}>
               <input
-                checked={holdStatus === 'Release'}
+                checked={false}
+                disabled
                 name="train-hold-status"
-                onChange={() => setHoldStatus('Release')}
+                readOnly
                 type="radio"
               />
               <span>Release</span>
@@ -336,13 +347,13 @@ function TrainHoldDialog({
 
         <fieldset className="arrival-time-dialog__fieldset arrival-time-dialog__fieldset--status train-hold-dialog__status-fieldset">
           <legend>Status</legend>
-          <output>{status}</output>
+          <output>{command.result.state === 'idle' ? HOLD_RELEASE_UNAVAILABLE_REASON : command.text}</output>
         </fieldset>
 
         <div className="arrival-time-dialog__actions train-hold-dialog__actions">
-          <Win98HtmlButton onClick={() => setStatus('Help selected')}>Help</Win98HtmlButton>
+          <Win98HtmlButton disabled title={UNAVAILABLE_REASON}>Help</Win98HtmlButton>
           <span />
-          <Win98HtmlButton onClick={applyTrainHold}>Apply</Win98HtmlButton>
+          <Win98HtmlButton disabled={command.pending} onClick={() => void applyTrainHold()}>Apply</Win98HtmlButton>
           <Win98HtmlButton onClick={onClose}>Close</Win98HtmlButton>
         </div>
       </div>

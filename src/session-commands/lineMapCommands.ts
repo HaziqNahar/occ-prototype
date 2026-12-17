@@ -36,14 +36,11 @@ import {
 } from '../training-scenarios/actionNeeded'
 import { isFleetControlAvailable, setRouteFleetStatus } from '../training-scenarios/fleetRoutes'
 import { formatWrongChoiceReason, getWrongChoiceAlert, getWrongChoiceMode } from '../training-scenarios/wrongChoiceAlerts'
-import {
-  closeScenarioTrainSaloonDoors,
-  openScenarioTrainSaloonDoors,
-} from '../components/train-control/scenarioTrainDisplay'
-import {
-  RT1_LAUNCH_ROUTE_LABEL,
-  SKG_NORTHBOUND_PLATFORM_RAIL_ID,
-} from '../screens/line-map/timetableLaunchHandoff'
+import { closeScenarioTrainSaloonDoors } from '../components/train-control/scenarioTrainDisplay'
+import { getTimetableClockSeconds } from '../timetableClockState'
+import { isTimedLesson } from '../training-scenarios/timedLesson'
+import { addTrainerPopup, getManualRoutingPopup } from '../training-scenarios/trainerPopups'
+import { startTrainDeparture } from '../training-scenarios/trainMovement'
 import type {
   AlarmSummaryRow,
   MonitorAlarmRow,
@@ -69,6 +66,26 @@ const refused = (session: OccSessionState): SessionCommandResult => ({
   reason: session.scenarioNotice.text,
   session,
 })
+
+// A command the lesson refuses changes nothing (OCC-03): the session stays as
+// it was before the command, so the trainee keeps the last confirmed state.
+// Only what the refusal itself adds stays: its notice, its "Action rejected"
+// evidence and its "Command rejected" event row. `attempted` is the session
+// the command would have made, `rejected` the refusal built on it.
+function refusedAsBefore(current: OccSessionState, attempted: OccSessionState, rejected: OccSessionState): SessionCommandResult {
+  const attemptedEvidence = new Set(attempted.evidenceLog)
+  const attemptedEvents = new Set(attempted.eventRows)
+  const addedEvidence = rejected.evidenceLog.filter((row) => !attemptedEvidence.has(row))
+  const addedEvents = rejected.eventRows.filter((row) => !attemptedEvents.has(row))
+
+  return refused({
+    ...current,
+    eventRows: [...addedEvents, ...current.eventRows].slice(0, 4),
+    evidenceLog: addedEvidence.reduceRight((log, row) => appendScenarioEvidence(log, row), current.evidenceLog),
+    runLedger: rejected.runLedger,
+    scenarioNotice: rejected.scenarioNotice,
+  })
+}
 
 // A wrong Launch / Withdrawal choice (training-scenarios/wrongChoiceAlerts.ts).
 // In 'block' mode it is refused with the alert as the reason, and
@@ -377,11 +394,11 @@ export function acknowledgeItama(current: OccSessionState, trainId: string): Ses
   })
 }
 
-export function confirmReadiness(current: OccSessionState, trainId: string, command: string): SessionCommandResult {
-  return guardWrongChoice(current, { command, trainId, type: 'TRAIN_READINESS' }, () => applyReadiness(current, trainId, command))
+export function confirmReadiness(current: OccSessionState, trainId: string, command: string, now: number): SessionCommandResult {
+  return guardWrongChoice(current, { command, trainId, type: 'TRAIN_READINESS' }, () => applyReadiness(current, trainId, command, now))
 }
 
-function applyReadiness(current: OccSessionState, trainId: string, command: string): SessionCommandResult {
+function applyReadiness(current: OccSessionState, trainId: string, command: string, now: number): SessionCommandResult {
   const readinessMode = getTrainReadinessModeFromCommand(command)
   const event = createMonitorEvent(trainId, `Train ${trainId}: Train Readiness Request`, command, 'yellow')
   const train = current.trains.find((item) => item.id === trainId)
@@ -394,8 +411,8 @@ function applyReadiness(current: OccSessionState, trainId: string, command: stri
     && isRecoveryScenarioTrain(current, trainId)
   ) {
     const confirmed = confirmReadiness(updateSessionTrain(current, trainId, (item) => (
-      closeScenarioTrainSaloonDoors(item, Date.now())
-    )), trainId, command)
+      closeScenarioTrainSaloonDoors(item, getTimetableClockSeconds(current.timetableClock, now))
+    )), trainId, command, now)
 
     return accepted(applyTrainingScenarioRuntimeEvent(confirmed.session, {
       source: LINE_MAP,
@@ -425,7 +442,7 @@ function applyReadiness(current: OccSessionState, trainId: string, command: stri
   })
 }
 
-export function confirmDoorCommand(current: OccSessionState, trainId: string, command: TrainDoorCommand): SessionCommandResult {
+export function confirmDoorCommand(current: OccSessionState, trainId: string, command: TrainDoorCommand, now: number): SessionCommandResult {
   const doorFailureState = getTrainDoorStateAfterCommand(command)
   const commandLabel = getTrainDoorCommandLabel(command)
   const summaryStatus = getTrainDoorSummaryStatus(doorFailureState)
@@ -446,7 +463,7 @@ export function confirmDoorCommand(current: OccSessionState, trainId: string, co
     selectedTrainId: trainId,
     timetableRows: upsertTimetableRow(current.timetableRows, trainId, nextTrainStatus === 'HOLD' ? 'H>' : '>'),
     trains: current.trains.map((train) => (
-      train.id === trainId ? { ...updateTrainDelay(train, nextTrainStatus), doorFailureState, status: nextTrainStatus } : train
+      train.id === trainId ? { ...updateTrainDelay(train, nextTrainStatus, now), doorFailureState, status: nextTrainStatus } : train
     )),
   }
   const result = applyTrainingScenarioRuntimeEvent(commandState, {
@@ -457,31 +474,32 @@ export function confirmDoorCommand(current: OccSessionState, trainId: string, co
     type: 'DOOR_COMMAND_CONFIRMED',
   })
 
-  return result.allowed ? accepted(result.next) : refused(result.next)
+  return result.allowed ? accepted(result.next) : refusedAsBefore(current, commandState, result.next)
 }
 
-export function applyTrainHold(current: OccSessionState, trainId: string, detail: string): SessionCommandResult {
+export function applyTrainHold(current: OccSessionState, trainId: string, detail: string, now: number): SessionCommandResult {
   const event = createMonitorEvent(trainId, `Train ${trainId}: Train Hold`, 'APPLIED', 'yellow')
-  const result = applyTrainingScenarioRuntimeEvent({
+  const held: OccSessionState = {
     ...current,
     ...prependEvent(current, event),
     evidenceLog: appendScenarioEvidence(current.evidenceLog, createScenarioEvidence(LINE_MAP, 'Train Hold', 'accepted', detail)),
     selectedTrainId: trainId,
     timetableRows: upsertTimetableRow(current.timetableRows, trainId, 'H>'),
     trains: current.trains.map((train) => (
-      train.id === trainId ? { ...updateTrainDelay(train, 'HOLD'), isMoving: false, status: 'HOLD' as const } : train
+      train.id === trainId ? { ...updateTrainDelay(train, 'HOLD', now), isMoving: false, status: 'HOLD' as const } : train
     )),
-  }, {
+  }
+  const result = applyTrainingScenarioRuntimeEvent(held, {
     source: LINE_MAP,
     trainId,
     type: 'TRAIN_HOLD_APPLIED',
   })
 
-  return result.allowed ? accepted(result.next) : refused(result.next)
+  return result.allowed ? accepted(result.next) : refusedAsBefore(current, held, result.next)
 }
 
 // The SCADA command dialog (route, dispatch or hold for the selected train).
-export function applyScadaTrainCommand(current: OccSessionState, trainId: string, command: TrainCommand): SessionCommandResult {
+export function applyScadaTrainCommand(current: OccSessionState, trainId: string, command: TrainCommand, now: number): SessionCommandResult {
   const nextStatus: TrainStatus = command === 'DISPATCH' ? 'RUN' : command === 'HOLD' ? 'HOLD' : 'WAIT'
   const message = command === 'DISPATCH'
     ? `Train ${trainId}: Dispatch command executed`
@@ -512,7 +530,7 @@ export function applyScadaTrainCommand(current: OccSessionState, trainId: string
       command === 'DISPATCH' ? 'DISPATCHED' : command === 'HOLD' ? 'HELD' : 'SET',
     ),
     timetableRows: upsertTimetableRow(current.timetableRows, trainId, command === 'HOLD' ? 'H>' : command === 'DISPATCH' ? '>' : 'R'),
-    trains: current.trains.map((train) => (train.id === trainId ? { ...updateTrainDelay(train, nextStatus), status: nextStatus } : train)),
+    trains: current.trains.map((train) => (train.id === trainId ? { ...updateTrainDelay(train, nextStatus, now), status: nextStatus } : train)),
   })
 }
 
@@ -520,9 +538,10 @@ export function applyScadaTrainCommand(current: OccSessionState, trainId: string
 export function applyStationPanelCommand(
   current: OccSessionState,
   { command, station, trainId }: { command: TrainCommand; station?: string; trainId?: string },
+  now: number,
 ): SessionCommandResult {
   if (!station) {
-    return applyScadaTrainCommand(current, trainId ?? '', command)
+    return applyScadaTrainCommand(current, trainId ?? '', command, now)
   }
 
   const train = trainId ? current.trains.find((item) => item.id === trainId) : getStationPanelTrain(current, station)
@@ -535,7 +554,7 @@ export function applyStationPanelCommand(
     return { accepted: false, reason: `Train ${train.id} is not at ${station}. Use the panel at the train's station.`, session: current }
   }
 
-  return applyScadaTrainCommand(current, train.id, command)
+  return applyScadaTrainCommand(current, train.id, command, now)
 }
 
 export function findLineMapSignal(signalLabel: string): LineMapSignalData | undefined {
@@ -575,7 +594,7 @@ function applySignalRouteCommand(current: OccSessionState, signalLabel: string, 
     type: 'ROUTE_SET',
   })
 
-  return result.allowed ? accepted(result.next) : refused(result.next)
+  return result.allowed ? accepted(result.next) : refusedAsBefore(current, routed, result.next)
 }
 
 // Fleet / Unfleet on the Define Route window. The status-box text stays as today.
@@ -594,22 +613,26 @@ export function applySignalRouteFleet(current: OccSessionState, signalLabel: str
 }
 
 // The routing mode a station panel's ROUTE menu sets (Central AUTO / Central
-// MANUAL). The Line Map keeps the mode itself; the session records the command.
+// MANUAL), kept in the session for the run.
 export function setRouteMode(current: OccSessionState, panelCode: string, mode: RouteControlMode): SessionCommandResult {
   if (!commandData.some((command) => command.code === panelCode)) {
     return { accepted: false, reason: `No station panel ${panelCode}.`, session: current }
   }
 
   const modeLabel = mode === 'OCCM' ? 'Central MANUAL (OCCM)' : 'Central AUTO (OCCA)'
-
-  return accepted({
+  const set: OccSessionState = {
     ...current,
     evidenceLog: appendScenarioEvidence(
       current.evidenceLog,
       createScenarioEvidence(LINE_MAP, 'Routing mode set', 'accepted', `${panelCode} routing mode set to ${modeLabel}.`),
     ),
+    routeControlModes: { ...current.routeControlModes, [panelCode]: mode },
     scenarioNotice: { text: `${panelCode} routing mode: ${modeLabel}.`, tone: 'info' },
-  })
+  }
+
+  // In a timed lesson the through trains run on whatever the routing mode:
+  // the trainer is told so (a notice on the trainer's screen only).
+  return accepted(mode === 'OCCM' && isTimedLesson(current) ? addTrainerPopup(set, getManualRoutingPopup(panelCode)) : set)
 }
 
 // PTI Initialisation (Launch step 5) gives the launch train its train and
@@ -666,9 +689,21 @@ export function setArrivalDestination(current: OccSessionState, options: Arrival
 
 function applyArrivalDestination(current: OccSessionState, options: ArrivalDestinationOptions): SessionCommandResult {
   const { direction, fromDeparture, platformSiding, station, trainId } = options
+  // The destination the train's departure will run to. A departure's own
+  // destination is kept only when it is a manual one (RT2 depot, SKG siding);
+  // otherwise the Arrival Time set before stands.
+  const keep = !fromDeparture || isManualDestinationSelection({ platformSiding, station })
   const directionState: OccSessionState = {
     ...current,
-    trains: current.trains.map((train) => (train.id === trainId ? { ...train, direction } : train)),
+    trains: current.trains.map((train) => (
+      train.id === trainId
+        ? {
+            ...train,
+            direction,
+            ...(keep ? { arrivalDestination: { command: 'Arrival Time', kind: 'arrival' as const, platformSiding, station } } : {}),
+          }
+        : train
+    )),
   }
 
   // A destination carried by a departure is not an Arrival Time: nothing to score.
@@ -701,17 +736,32 @@ function applyArrivalDestination(current: OccSessionState, options: ArrivalDesti
   })
 
   if (!result.allowed) {
-    return refused(result.next)
+    return refusedAsBefore(current, arrivalState, result.next)
   }
 
   // An Arrival Time issued from its own dialog counts towards Action Needed.
   return accepted(updateSessionTrain(result.next, trainId, (train) => recordTrainRecoveryTime(train, 'arrival')))
 }
 
-// A confirmed departure time; the Line Map then steps the train along the route.
-export function confirmDeparture(current: OccSessionState, trainId: string, routeLabel: string): SessionCommandResult {
+// A confirmed departure time. The server checks it (readiness, ITAMA,
+// destination, routes ahead) and runs the move (training-scenarios/
+// trainMovement.ts); a refused departure is answered with the reason and,
+// during a run, recorded as a wrong action.
+export function confirmDeparture(current: OccSessionState, trainId: string, now: number): SessionCommandResult {
+  const check = startTrainDeparture(current, trainId, now)
+
+  if (!check.accepted) {
+    return { accepted: false, reason: check.reason, session: { ...current, scenarioNotice: { text: check.reason, tone: 'warning' } } }
+  }
+
+  const routeLabel = check.session.trains.find((train) => train.id === trainId)?.movement?.routeLabel ?? ''
+  const startMove = (session: OccSessionState) => {
+    const started = startTrainDeparture(session, trainId, now)
+
+    return started.accepted ? started.session : session
+  }
   const event = createMonitorEvent(trainId, `Train ${trainId}: Departure time set, stepping on ${routeLabel}`, 'RUN', 'yellow')
-  const moving: OccSessionState = {
+  const confirmed: OccSessionState = {
     ...current,
     ...prependEvent(current, event),
     scenarioNotice: { text: `Train ${trainId} departure confirmed. Stepping rail-by-rail on ${routeLabel}.`, tone: 'info' },
@@ -719,10 +769,10 @@ export function confirmDeparture(current: OccSessionState, trainId: string, rout
   }
 
   if (!isActiveTrainingScenarioTargetTrain(current, trainId)) {
-    return accepted(moving)
+    return accepted(startMove(confirmed))
   }
 
-  const result = applyTrainingScenarioRuntimeEvent(moving, {
+  const result = applyTrainingScenarioRuntimeEvent(confirmed, {
     routeLabel,
     source: TRAIN_CONTROL,
     trainId,
@@ -730,73 +780,6 @@ export function confirmDeparture(current: OccSessionState, trainId: string, rout
   })
 
   return result.allowed
-    ? accepted(updateSessionTrain(result.next, trainId, (train) => recordTrainRecoveryTime(train, 'departure')))
-    : refused(result.next)
-}
-
-// The target train reached the end of a manually stepped route.
-export function completeManualRoute(
-  current: OccSessionState,
-  options: { depotLeg: boolean; launchHandoff: boolean; routeLabel: string; trainId: string },
-): SessionCommandResult {
-  const { depotLeg, launchHandoff, routeLabel, trainId } = options
-
-  if (!isActiveTrainingScenarioTargetTrain(current, trainId)) {
-    return { accepted: false, reason: `Train ${trainId} is not the scenario train.`, session: current }
-  }
-
-  const kind = getTrainingScenarioDefinition(current.activeScenario.id).kind
-
-  if (kind === 'TRAIN_LAUNCH' && launchHandoff) {
-    // Launch step 13: stopped at SKG NB with doors open; R655_617 normalised.
-    const arrived: OccSessionState = {
-      ...current,
-      scenarioNotice: { text: `Train ${trainId} reached SKGN and returned to automatic timetable control.`, tone: 'success' },
-      trains: current.trains.map((train) => (
-        train.id === trainId
-          ? openScenarioTrainSaloonDoors(
-              { ...train, isMoving: false, readinessMode: 'MAINLINE_SERVICE' as const, status: 'WAIT' as const, timetablePlayback: true },
-              SKG_NORTHBOUND_PLATFORM_RAIL_ID,
-            )
-          : train
-      )),
-    }
-    const stopped = applyTrainingScenarioRuntimeEvent(arrived, {
-      platform: 'SKG NB',
-      routeLabel,
-      source: LINE_MAP,
-      trainId,
-      type: 'TRAIN_STOPPED_AT_PLATFORM',
-    })
-    const normalised = applyTrainingScenarioRuntimeEvent(stopped.next, {
-      routeLabel: RT1_LAUNCH_ROUTE_LABEL,
-      source: LINE_MAP,
-      trainId,
-      type: 'ROUTE_NORMALISED',
-    })
-
-    return accepted(normalised.next)
-  }
-
-  if (kind === 'TRAIN_WITHDRAWAL' && !depotLeg) {
-    return accepted(current)
-  }
-
-  const event = createMonitorEvent(trainId, `Train ${trainId}: reached depot endpoint on ${routeLabel}`, 'ENDPOINT', 'yellow')
-  const result = applyTrainingScenarioRuntimeEvent({
-    ...current,
-    eventRows: [event, ...current.eventRows].slice(0, 4),
-    evidenceLog: appendScenarioEvidence(
-      current.evidenceLog,
-      createScenarioEvidence(LINE_MAP, 'Depot endpoint reached', 'accepted', `Train ${trainId} reached depot endpoint on ${routeLabel}.`),
-    ),
-    scenarioNotice: { text: `Train ${trainId} reached depot endpoint on ${routeLabel}.`, tone: 'success' },
-  }, {
-    routeLabel,
-    source: LINE_MAP,
-    trainId,
-    type: 'DEPOT_ENDPOINT_REACHED',
-  })
-
-  return result.allowed ? accepted(result.next) : refused(result.next)
+    ? accepted(updateSessionTrain(startMove(result.next), trainId, (train) => recordTrainRecoveryTime(train, 'departure')))
+    : refusedAsBefore(current, confirmed, result.next)
 }

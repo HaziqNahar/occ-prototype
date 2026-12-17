@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
+import { setLessonStartTrafficForTests } from '../../src/session-commands/trainerCommands'
+
+// Server-only lesson runs: no Line Map moves timetable traffic, so lessons load onto an empty line.
+setLessonStartTrafficForTests(false)
 import type { TrainTimeSelection } from '../../src/components/train-control/trainTimeOptions'
 import {
-  SCENARIO_SALOON_DOORS_CLOSE_DELAY_MS,
+  SCENARIO_SALOON_DOORS_CLOSE_DELAY_SECONDS,
   TRAIN_RUNNING_SPEED_KPH,
   areScenarioTrainSaloonDoorsOpen,
   getTrainDisplaySpeedKph,
@@ -13,20 +17,25 @@ import { getDefinedSignalRoutesByLabels } from '../../src/screens/line-map/route
 import { lowerSignals, upperSignals } from '../../src/screens/line-map/model'
 import type { LineMapSignalData } from '../../src/screens/line-map/model'
 import { getSignalRouteLampTone, getSignalRouteSetLabels } from '../../src/screens/line-map/signalRouteState'
-import { createSignalRouteSetOverrideSegments } from '../../src/screens/line-map/signalRouteCommands'
 import {
   PGC_TO_RT2_DEPOT_ROUTE_STEPS,
   RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS,
 } from '../../src/screens/line-map/trainMovementRoutes'
 import {
   applyManualTrainRouteStepState,
-  clearManualTrainRouteSegmentOverrides,
-  clearNormalisedManualTrainRouteStates,
   createManualTrainRoutePlan,
 } from '../../src/screens/line-map/trainMovementState'
 import { createInitialSession } from '../../src/sessionState'
 import type { TrainingScenarioKind } from '../../src/training-scenarios/types'
 import type { LineMapRuntimeState, OccSessionState, TrainState } from '../../src/types'
+import { serverNowMs } from '../../src/serverTime'
+import { getTimetableClockSeconds } from '../../src/timetableClockState'
+import { MOVE_STEP_SECONDS } from '../../src/training-scenarios/trainMovement'
+import { atLessonTime, hms, startRun, tickTo } from './support/lesson'
+import { setWrongCommandChecksForTests } from '../../src/training-scenarios/wrongCommand'
+
+// This test runs a lesson's commands in any order: the wrong-command rule is off.
+setWrongCommandChecksForTests(false)
 
 // Train movement and train state for Train Launch and Train Withdrawal, as in
 // the client's procedure document (OCC Sims Scenario 1&2).
@@ -42,17 +51,18 @@ function apply(session: OccSessionState, actor: SessionActor, command: SessionCo
   return result.session
 }
 
+// Load, then the trainer's Start.
 function load(kind: TrainingScenarioKind, incident: string) {
   const session = createInitialSession()
 
-  return apply(session, trainer, {
+  return startRun(apply(session, trainer, {
     duration: '06:00',
     incident,
     kind,
     timetableName: session.timetableName,
     trainingMode: 'PRACTICE',
     type: 'LOAD_SCENARIO',
-  })
+  }))
 }
 
 function train(id: string, overrides: Partial<TrainState> = {}): TrainState {
@@ -74,6 +84,8 @@ function routesSet(owner: string, ...routeLabels: string[]): LineMapRuntimeState
 }
 
 const findTrain = (session: Pick<OccSessionState, 'trains'>, trainId: string) => session.trains.find((item) => item.id === trainId)!
+// Lesson time now (the doors close on lesson time).
+const lessonNow = (session: OccSessionState) => getTimetableClockSeconds(session.timetableClock, serverNowMs())
 const atPgcNb = PGC_TO_RT2_DEPOT_ROUTE_STEPS[0]
 
 // 1. Withdrawal: one run from PGC NB to the depot (steps 7, 11, 13, 15).
@@ -130,16 +142,14 @@ const atPgcNb = PGC_TO_RT2_DEPOT_ROUTE_STEPS[0]
   }
 }
 
-// 2. Withdrawal start: the chosen train is at PGC NB with its doors open and
-// its ends changed; Mainline Off Service closes the doors after a short delay.
+// 2. Withdrawal start: the lesson's train arrives at PGC NB at its timetable
+// arrival (336 at 09:00:01) with its doors open and its ends changed;
+// Mainline Off Service closes the doors after a short delay.
 {
-  let session = load('TRAIN_WITHDRAWAL', 'Train withdrawal')
+  let session = tickTo(load('TRAIN_WITHDRAWAL', 'AM peak'), hms(9, 0, 1))
 
-  session = apply(session, trainee, { patch: { trains: [{ id: '312', lineMapVisible: true, timetablePlayback: true }] }, type: 'SIM_UPDATE' })
-  session = apply(session, trainee, { trainId: '312', type: 'SELECT_TRAIN', view: 'timetable' })
-
-  const atPlatform = findTrain(session, '312')
-  assert.equal(session.activeScenario.targetTrainId, '312')
+  const atPlatform = findTrain(session, '336')
+  assert.equal(session.activeScenario.targetTrainId, '336')
   assert.equal(atPlatform.occupancySegmentId, 'rail-1109', 'step 1: at the PGC NB platform')
   assert.equal(atPlatform.x, atPgcNb.point.x)
   assert.equal(atPlatform.y, atPgcNb.point.y)
@@ -148,38 +158,45 @@ const atPgcNb = PGC_TO_RT2_DEPOT_ROUTE_STEPS[0]
   assert.equal(atPlatform.direction, 'left', 'auto change-of-end: the train faces south')
   assert.equal(atPlatform.service, 'SB')
   assert.equal(atPlatform.readinessMode, 'MAINLINE_SERVICE')
-  assert.equal(areScenarioTrainSaloonDoorsOpen(atPlatform, Date.now()), true, 'step 1: doors NOT CLOSED/LOCKED')
+  assert.equal(areScenarioTrainSaloonDoorsOpen(atPlatform, lessonNow(session)), true, 'step 1: doors NOT CLOSED/LOCKED')
 
   // Selecting it again keeps it where it is.
-  session = apply(session, trainee, { page: 'information', trainId: '312', type: 'SELECT_TRAIN', view: 'inspector' })
-  assert.equal(areScenarioTrainSaloonDoorsOpen(findTrain(session, '312'), Date.now()), true)
+  session = apply(session, trainee, { page: 'information', trainId: '336', type: 'SELECT_TRAIN', view: 'inspector' })
+  assert.equal(areScenarioTrainSaloonDoorsOpen(findTrain(session, '336'), lessonNow(session)), true)
 
-  const before = Date.now()
-  session = apply(session, trainee, { command: 'MAINLINE OFF SERVICE', trainId: '312', type: 'TRAIN_READINESS' })
-  const offService = findTrain(session, '312')
+  const before = lessonNow(session)
+  session = apply(session, trainee, { command: 'MAINLINE OFF SERVICE', trainId: '336', type: 'TRAIN_READINESS' })
+  const offService = findTrain(session, '336')
   const closeAt = offService.saloonDoorsCloseAt!
 
   assert.equal(offService.readinessMode, 'MAINLINE_OFF_SERVICE')
-  assert.ok(closeAt >= before + SCENARIO_SALOON_DOORS_CLOSE_DELAY_MS && closeAt <= Date.now() + SCENARIO_SALOON_DOORS_CLOSE_DELAY_MS)
+  assert.ok(
+    closeAt >= before + SCENARIO_SALOON_DOORS_CLOSE_DELAY_SECONDS && closeAt <= lessonNow(session) + SCENARIO_SALOON_DOORS_CLOSE_DELAY_SECONDS,
+    'the doors close a few lesson seconds later',
+  )
   assert.equal(areScenarioTrainSaloonDoorsOpen(offService, closeAt - 1), true, 'the doors take a moment to close')
   assert.equal(areScenarioTrainSaloonDoorsOpen(offService, closeAt), false, 'step 3: doors CLOSED/LOCKED')
 
   // Requesting it again does not restart the delay.
-  const again = apply(session, trainee, { command: 'MAINLINE OFF SERVICE', trainId: '312', type: 'TRAIN_READINESS' })
-  assert.equal(findTrain(again, '312').saloonDoorsCloseAt, closeAt)
+  const again = apply(session, trainee, { command: 'MAINLINE OFF SERVICE', trainId: '336', type: 'TRAIN_READINESS' })
+  assert.equal(findTrain(again, '336').saloonDoorsCloseAt, closeAt)
 
   // Once the train leaves the platform its doors are closed.
-  const departed = apply(session, trainee, {
-    patch: { trains: [{ id: '312', isMoving: true, occupancySegmentId: 'rail-P1103' }] },
+  assert.equal(areScenarioTrainSaloonDoorsOpen({ ...offService, isMoving: true, occupancySegmentId: 'rail-P1103' }, closeAt - 1), false)
+
+  // The withdrawal train is the server's: a Line Map's train-movement message
+  // cannot move it.
+  const patched = apply(session, trainee, {
+    patch: { trains: [{ id: '336', isMoving: true, occupancySegmentId: 'rail-P1103' }] },
     type: 'SIM_UPDATE',
   })
-  assert.equal(areScenarioTrainSaloonDoorsOpen(findTrain(departed, '312'), closeAt - 1), false)
+  assert.equal(findTrain(patched, '336').occupancySegmentId, 'rail-1109')
 }
 
 // Other trains: Off Service never opens or closes doors, and no other train
 // is placed at PGC NB.
 {
-  const session = load('TRAIN_WITHDRAWAL', 'Train withdrawal')
+  const session = tickTo(load('TRAIN_WITHDRAWAL', 'AM peak'), hms(9, 0, 1))
   const offService = apply(session, trainee, { command: 'MAINLINE OFF SERVICE', trainId: '317', type: 'TRAIN_READINESS' })
 
   assert.equal(findTrain(offService, '317').saloonDoorsOpenAt, undefined)
@@ -188,56 +205,59 @@ const atPgcNb = PGC_TO_RT2_DEPOT_ROUTE_STEPS[0]
 
 // 3. Launch end: stopped at SKG NB with doors open, R655_617 normalised.
 {
-  let session = load('TRAIN_LAUNCH', 'Train launch')
+  // 313 appears at RT1 at 07:01:00, two minutes before its scheduled 07:03:00.
+  let session = tickTo(load('TRAIN_LAUNCH', 'AM peak'), hms(7, 1))
 
-  session = apply(session, trainer, { trainId: '306', type: 'ASSIGN_LAUNCH_TRAIN' })
-  assert.equal(areScenarioTrainSaloonDoorsOpen(findTrain(session, '306'), Date.now()), false, 'step 3: doors CLOSED/LOCKED at RT1')
+  assert.equal(areScenarioTrainSaloonDoorsOpen(findTrain(session, '313'), hms(7, 1)), false, 'step 3: doors CLOSED/LOCKED at RT1')
 
-  session = apply(session, trainee, { command: 'MAINLINE SERVICE', trainId: '306', type: 'TRAIN_READINESS' })
+  session = apply(session, trainee, { command: 'MAINLINE SERVICE', trainId: '313', type: 'TRAIN_READINESS' })
+  session = apply(session, trainee, { mode: 'OCCM', panelCode: 'SKG', type: 'SET_ROUTE_MODE' })
+  assert.equal(session.routeControlModes?.SKG, 'OCCM', 'the route mode is kept in the session')
   session = apply(session, trainee, { routeLabel: 'Route R655_617', set: true, signalLabel: 'S655', type: 'SIGNAL_ROUTE' })
   assert.deepEqual(getSignalRouteSetLabels('S655', session.lineMap), ['Route R655_617'])
-  session = apply(session, trainee, { direction: 'right', platformSiding: 'SKGN', station: 'SKG', trainId: '306', type: 'ARRIVAL_DESTINATION' })
-  session = apply(session, trainee, { routeLabel: 'Manual RT1 launch to SKG northbound', trainId: '306', type: 'TRAIN_DEPARTURE' })
+  session = apply(session, trainee, { direction: 'right', platformSiding: 'SKGN', station: 'SKG', trainId: '313', type: 'ARRIVAL_DESTINATION' })
+  assert.equal(findTrain(session, '313').arrivalDestination?.station, 'SKG', 'the destination is kept on the train')
 
-  const plan = createManualTrainRoutePlan({
-    arrivalDestinations: { '306': arrival('SKG', 'SKGN') },
-    lineMap: session.lineMap,
-    routeControlModes: manualRouteModes,
-    trainId: '306',
-    trains: session.trains,
-  })
+  // The departure: checked and run by the server, one step every 2.5 s of lesson time.
+  const departAt = atLessonTime(session, hms(7, 1, 10))
+  const departure = applySessionCommand(session, { trainId: '313', type: 'TRAIN_DEPARTURE' }, { actor: trainee, now: departAt })
 
-  assert.equal(plan.allowed, true)
+  assert.equal(departure.accepted, true, departure.reason)
+  session = departure.session
+  assert.ok(findTrain(session, '313').movement, 'the server has the move')
+  assert.equal(
+    applySessionCommand(session, { trainId: '313', type: 'TRAIN_DEPARTURE' }, { actor: trainee, now: departAt }).reason,
+    'Train 313 is already moving.',
+  )
 
-  if (plan.allowed) {
-    for (let stepIndex = plan.currentStepIndex; stepIndex <= plan.lastStepIndex; stepIndex += 1) {
-      session = applyManualTrainRouteStepState(session, '306', plan.authority, stepIndex)
-    }
+  let seconds = hms(7, 1, 10)
+
+  while (findTrain(session, '313').movement && seconds < hms(7, 3)) {
+    seconds += MOVE_STEP_SECONDS
+    session = tickTo(session, seconds)
   }
 
   const skgNb = RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS.at(-1)!
-  assert.equal(findTrain(session, '306').occupancySegmentId, skgNb.segmentId)
-  assert.equal(findTrain(session, '306').isMoving, false)
+  const stopped = findTrain(session, '313')
+  const s655 = [...upperSignals, ...lowerSignals].find((signal) => signal.label === 'S655') as LineMapSignalData
+
+  assert.equal(stopped.movement, undefined, 'the move is over')
+  assert.ok(seconds - hms(7, 1, 10) >= (RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS.length - 2) * MOVE_STEP_SECONDS, 'it takes the steps it takes')
+  assert.equal(stopped.occupancySegmentId, skgNb.segmentId)
+  assert.equal(stopped.isMoving, false)
   assert.deepEqual(getSignalRouteSetLabels('S655', session.lineMap), [], 'step 13: R655_617 normalised')
-
-  session = apply(session, trainee, {
-    depotLeg: false,
-    launchHandoff: true,
-    routeLabel: 'Manual RT1 launch to SKG northbound',
-    trainId: '306',
-    type: 'MANUAL_ROUTE_COMPLETED',
-  })
-
-  const stopped = findTrain(session, '306')
+  // Lamp red only while a train is in the section past the signal (Haziq,
+  // 17 Dec 2026): 313 is at 617, well past 653, so S655 is white.
+  assert.equal(getSignalRouteLampTone(s655, session.lineMap, undefined, new Set([stopped.occupancySegmentId!])), 'white', 'step 13: no train in 653 past S655')
   assert.equal(stopped.saloonDoorsOpenAt, 'rail-617')
-  assert.equal(areScenarioTrainSaloonDoorsOpen(stopped, Date.now()), true, 'step 13: doors NOT CLOSED/LOCKED at SKG NB')
+  assert.equal(areScenarioTrainSaloonDoorsOpen(stopped, seconds), true, 'step 13: doors NOT CLOSED/LOCKED at SKG NB')
 
   // When the timetable moves it on, the doors are closed again.
   const movedOn = apply(session, trainee, {
-    patch: { trains: [{ id: '306', isMoving: true, occupancySegmentId: 'rail-619' }] },
+    patch: { trains: [{ id: '313', isMoving: true, occupancySegmentId: 'rail-619' }] },
     type: 'SIM_UPDATE',
   })
-  assert.equal(areScenarioTrainSaloonDoorsOpen(findTrain(movedOn, '306'), Date.now()), false)
+  assert.equal(areScenarioTrainSaloonDoorsOpen(findTrain(movedOn, '313'), seconds), false)
 }
 
 // A route the trainee left Fleet stays set when a train arrives.
@@ -269,56 +289,6 @@ const atPgcNb = PGC_TO_RT2_DEPOT_ROUTE_STEPS[0]
   }
 }
 
-// Launch step 13 as the Line Map shows it: Define Route → Set also writes the
-// map's own route overrides, under the session's state (App.tsx). Once the
-// train stops at SKG NB both are normalised, so R655_617 reads Not Set and the
-// S655 lamp is no longer WHITE. A fleeted route stays set.
-{
-  const s655 = [...upperSignals, ...lowerSignals].find((signal) => signal.label === 'S655') as LineMapSignalData
-  const atS655 = RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS[1]
-  const owner = { id: '306' }
-  const setOverrides = createSignalRouteSetOverrideSegments({}, s655, 'Route R655_617', owner)
-  const lineMap = routesSet('306', 'Route R655_617')
-  const rendered = (overrides: LineMapRuntimeState['routeSegments'], session: LineMapRuntimeState): LineMapRuntimeState => ({
-    ...session,
-    routeSegments: { ...overrides, ...session.routeSegments },
-  })
-  const plan = createManualTrainRoutePlan({
-    arrivalDestinations: { '306': arrival('SKG', 'SKGN') },
-    lineMap: rendered(setOverrides, lineMap),
-    routeControlModes: manualRouteModes,
-    trainId: '306',
-    trains: [train('306', { direction: 'right', service: 'NB', x: atS655.point.x, y: atS655.point.y })],
-  })
-
-  assert.equal(plan.allowed, true)
-  assert.deepEqual(getSignalRouteSetLabels('S655', rendered(setOverrides, lineMap)), ['Route R655_617'])
-  assert.equal(getSignalRouteLampTone(s655, rendered(setOverrides, lineMap)), 'white')
-
-  if (plan.allowed) {
-    const base = { lineMap, selectedTrainId: '', trains: [train('306')] }
-    // As at departure (App.tsx): the overrides of the rails the train runs on are cleared.
-    const departureOverrides = clearManualTrainRouteSegmentOverrides(setOverrides, plan.authority)
-    const arrived = applyManualTrainRouteStepState(base, '306', plan.authority, plan.lastStepIndex)
-
-    // The session alone is not enough: the map's override shows through.
-    assert.deepEqual(getSignalRouteSetLabels('S655', rendered(departureOverrides, arrived.lineMap)), ['Route R655_617'], 'the leftover override')
-
-    const arrivedOverrides = clearNormalisedManualTrainRouteStates(departureOverrides, plan.authority, undefined)
-    const shown = rendered(arrivedOverrides, arrived.lineMap)
-
-    assert.deepEqual(getSignalRouteSetLabels('S655', shown), [], 'step 13: R655_617 reads Not Set')
-    assert.equal(getSignalRouteLampTone(s655, shown), 'red', 'step 13: the S655 lamp is no longer WHITE')
-
-    const fleet = { 'Route R655_617': 'Fleet' as const }
-    const fleeted = applyManualTrainRouteStepState({ ...base, routeFleetStatuses: fleet }, '306', plan.authority, plan.lastStepIndex)
-    const fleetedShown = rendered(clearNormalisedManualTrainRouteStates(departureOverrides, plan.authority, fleet), fleeted.lineMap)
-
-    assert.deepEqual(getSignalRouteSetLabels('S655', fleetedShown), ['Route R655_617'], 'a fleeted route stays set')
-    assert.equal(getSignalRouteLampTone(s655, fleetedShown), 'white')
-  }
-}
-
 // 4. Speed of the train (Kph): 0 when stopped, up to 65 when moving.
 {
   assert.equal(getTrainDisplaySpeedKph(false, 0), 0)
@@ -335,3 +305,7 @@ const atPgcNb = PGC_TO_RT2_DEPOT_ROUTE_STEPS[0]
     assert.ok(speed >= getTrainDisplaySpeedKph(true, movingForMs - 250), 'the speed only builds up while moving')
   }
 }
+
+setWrongCommandChecksForTests(true)
+
+setLessonStartTrafficForTests(true)

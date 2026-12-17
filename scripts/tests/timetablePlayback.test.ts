@@ -71,7 +71,8 @@ assert.equal(getTimetableRowSelectedStation(timetableRow({ stationPoint: '', ori
   })
 
   assert.equal(shouldUseTimetableStationStartTime(row), true)
-  assert.equal(getTimetableRowStartSeconds(row), parseTimetableSeconds('6:28:01'))
+  // The through train is at HGN 258 s before its SKG time (derived: SKG dwell 35 + BGK-SKG 88 + BGK dwell 30 + HGN-BGK 105).
+  assert.equal(getTimetableRowStartSeconds(row), parseTimetableSeconds('6:28:01')! - 258)
   assert.equal(getTimetableRowEndSeconds(row), parseTimetableSeconds('6:33:06'))
 }
 
@@ -88,7 +89,8 @@ assert.equal(getTimetableRowSelectedStation(timetableRow({ stationPoint: '', ori
 
   assert.equal(shouldUseTimetableStationEndTime(row), true)
   assert.equal(getTimetableRowStartSeconds(row), parseTimetableSeconds('6:35:11'))
-  assert.equal(getTimetableRowEndSeconds(row), parseTimetableSeconds('6:40:32'))
+  // It runs on past SKG and BGK and leaves the map at HGN: 93 + 30 (BGK dwell, schedule pages) + 103 s after its SKG time.
+  assert.equal(getTimetableRowEndSeconds(row), parseTimetableSeconds('6:40:32')! + 226)
 }
 
 {
@@ -143,9 +145,9 @@ assert.equal(getTimetableRowSelectedStation(timetableRow({ stationPoint: '', ori
     train: '342',
   })
 
-  assert.equal(createTimetablePlaybackPlans([row], new Date(2026, 0, 1, 6, 27, 59)).length, 0)
-  assert.equal(createTimetablePlaybackPlans([row], new Date(2026, 0, 1, 6, 28, 1)).length, 1)
-  assert.equal(createTimetablePlaybackPlans([row], new Date(2026, 0, 1, 6, 33, 7)).length, 0)
+  assert.equal(createTimetablePlaybackPlans([row], new Date('2026-01-01T06:23:41+08:00')).length, 0)
+  assert.equal(createTimetablePlaybackPlans([row], new Date('2026-01-01T06:23:43+08:00')).length, 1)
+  assert.equal(createTimetablePlaybackPlans([row], new Date('2026-01-01T06:33:07+08:00')).length, 0)
 }
 
 {
@@ -160,16 +162,17 @@ assert.equal(getTimetableRowSelectedStation(timetableRow({ stationPoint: '', ori
     stationTime: '6:19:01',
     train: '335',
   })
-  const plan = createTimetablePlaybackPlans([row], new Date(2026, 0, 1, 6, 20, 0))[0]
+  const plan = createTimetablePlaybackPlans([row], new Date('2026-01-01T06:20:00+08:00'))[0]
 
   assert.ok(plan)
-  assert.equal(plan.stationRouteId, 'timetable-skg-through-to-pgl-upper-mainline')
+  assert.equal(plan.stationRouteId, 'timetable-hgn-through-to-pgl-upper-mainline')
   assert.equal(plan.to, 'PGL')
-  assert.equal(plan.steps[0]?.segmentId, 'rail-617')
+  assert.equal(plan.steps[0]?.segmentId, 'rail-521')
   assert.equal(plan.steps.at(-1)?.segmentId, 'rail-709')
   assert.deepEqual(plan.platformStops.map((stop) => `${stop.platformCode}:${stop.stepIndex}:${stop.track}`), [
-    'SKG:0:NB',
-    'PGL:7:NB',
+    'BGK:7:NB',
+    'SKG:12:NB',
+    'PGL:19:NB',
   ])
 }
 
@@ -185,7 +188,10 @@ assert.equal(getTimetableRowSelectedStation(timetableRow({ stationPoint: '', ori
     stationTime: '5:33:20',
     train: '301',
   })
-  const plan = createTimetablePlaybackPlans([row], new Date(2026, 0, 1, 5, 32, 45))[0]
+  // An RT1 insertion is at SKG NB at its origin time 5:32:45 (its arrival, the
+  // 0:35 dwell before 5:33:20); it leaves RT1 just before (the depot lead-in).
+  assert.equal(createTimetablePlaybackPlans([row], new Date('2026-01-01T05:32:39+08:00')).length, 0)
+  const plan = createTimetablePlaybackPlans([row], new Date('2026-01-01T05:32:40+08:00'))[0]
 
   assert.ok(plan)
   assert.equal(plan.stationRouteId, 'timetable-skg-to-pgc-upper-mainline')
@@ -194,13 +200,15 @@ assert.equal(getTimetableRowSelectedStation(timetableRow({ stationPoint: '', ori
     RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS.map((step) => step.segmentId),
   )
   assert.equal(plan.firstStepIndex, 0)
-  assert.equal(plan.stepOffsetsMs[SKG_TIMETABLE_LAUNCH_PLATFORM_STEP_INDEX], 35_000)
+  assert.equal(Math.round(plan.stepOffsetsMs[SKG_TIMETABLE_LAUNCH_PLATFORM_STEP_INDEX]), 5_000, 'at SKG at 5:32:45')
 
-  const atSkgPlatform = createTimetablePlaybackPlans([row], new Date(2026, 0, 1, 5, 33, 20))[0]
+  // During the SKG hold, before the 5:33:20 departure.
+  const atSkgPlatform = createTimetablePlaybackPlans([row], new Date('2026-01-01T05:33:10+08:00'))[0]
 
   assert.ok(atSkgPlatform)
   assert.equal(atSkgPlatform.firstStepIndex, SKG_TIMETABLE_LAUNCH_PLATFORM_STEP_INDEX)
-  assert.equal(atSkgPlatform.stepSignedOffsetsMs[SKG_TIMETABLE_LAUNCH_PLATFORM_STEP_INDEX], 0)
+  assert.equal(Math.round(atSkgPlatform.stepSignedOffsetsMs[SKG_TIMETABLE_LAUNCH_PLATFORM_STEP_INDEX]), -25_000, 'arrived at 5:32:45, the dwell before its departure')
+  assert.equal(Math.round(atSkgPlatform.stepSignedOffsetsMs[SKG_TIMETABLE_LAUNCH_PLATFORM_STEP_INDEX + 1]), 10_000, 'leaves at 5:33:20')
 }
 
 {
@@ -216,9 +224,10 @@ assert.equal(getTimetableRowSelectedStation(timetableRow({ stationPoint: '', ori
     train: '342',
   })
 
-  assert.equal(createTimetablePlaybackPlans([row], new Date(2026, 0, 1, 6, 35, 10)).length, 0)
-  assert.equal(createTimetablePlaybackPlans([row], new Date(2026, 0, 1, 6, 35, 11)).length, 1)
-  assert.equal(createTimetablePlaybackPlans([row], new Date(2026, 0, 1, 6, 40, 33)).length, 0)
+  assert.equal(createTimetablePlaybackPlans([row], new Date('2026-01-01T06:35:10+08:00')).length, 0)
+  assert.equal(createTimetablePlaybackPlans([row], new Date('2026-01-01T06:35:11+08:00')).length, 1)
+  assert.equal(createTimetablePlaybackPlans([row], new Date('2026-01-01T06:40:33+08:00')).length, 1)
+  assert.equal(createTimetablePlaybackPlans([row], new Date('2026-01-01T06:44:24+08:00')).length, 0)
 }
 
 {
@@ -233,23 +242,24 @@ assert.equal(getTimetableRowSelectedStation(timetableRow({ stationPoint: '', ori
     stationTime: '6:40:32',
     train: '342',
   })
-  const plan = createTimetablePlaybackPlans([row], new Date(2026, 0, 1, 6, 37, 0))[0]
+  const plan = createTimetablePlaybackPlans([row], new Date('2026-01-01T06:37:00+08:00'))[0]
 
   assert.ok(plan)
-  assert.equal(plan.stationRouteId, 'timetable-pgl-to-skg-lower-mainline')
+  assert.equal(plan.stationRouteId, 'timetable-pgl-to-hgn-lower-mainline')
   assert.equal(plan.from, 'PGL')
   assert.equal(plan.steps[0]?.segmentId, 'rail-710')
-  assert.equal(plan.steps.at(-1)?.segmentId, 'rail-618')
+  assert.equal(plan.steps.at(-1)?.segmentId, 'rail-518')
   assert.deepEqual(plan.platformStops.map((stop) => `${stop.platformCode}:${stop.stepIndex}:${stop.track}`), [
     'PGL:0:SB',
     'SKG:8:SB',
+    'BGK:13:SB',
   ])
 }
 
 {
   const plan = createTimetablePlaybackPlans(
     [timetableRow()],
-    new Date(2026, 0, 1, 10, 6, 0),
+    new Date('2026-01-01T10:06:00+08:00'),
   )[0]
 
   assert.ok(plan)
@@ -261,9 +271,9 @@ assert.equal(getTimetableRowSelectedStation(timetableRow({ stationPoint: '', ori
   assert.equal(plan.to, 'RT2_DEPOT')
   assert.equal(plan.steps.length > 0, true)
   assert.equal(
-    plan.steps.some((step) => step.segmentId.startsWith('rail-P') || step.segmentId === 'rail-1115'),
+    plan.steps.some((step) => (step.segmentId.startsWith('rail-P') || step.segmentId === 'rail-1115') && !['rail-P1103', 'rail-1115', 'rail-P1100'].includes(step.segmentId)),
     false,
-    'timetable playback route must not include P-guide rails or rail-1115',
+    'timetable playback route has no crossover but R1104_704 from PGCN (photo 20260226_102645)',
   )
 }
 
@@ -275,7 +285,7 @@ assert.equal(getTimetableRowSelectedStation(timetableRow({ stationPoint: '', ori
       run: 'NB',
       stationPoint: 'HBFN',
     })],
-    new Date(2026, 0, 1, 10, 6, 0),
+    new Date('2026-01-01T10:06:00+08:00'),
   )
 
   assert.equal(plans.length, 0, 'timetable rows without a station route must not use fallback playback')
@@ -287,7 +297,7 @@ assert.equal(getTimetableRowSelectedStation(timetableRow({ stationPoint: '', ori
 // the SB list) is schedule 2001. Both numbers come from the timetable.
 {
   const rows = createNelTimetableRows({ timetable: 'NEL_OTES_Weekday_03' })
-  const plan = createTimetablePlaybackPlans(rows, new Date(2026, 0, 1, 18, 39, 0)).find((item) => item.trainId === '304')
+  const plan = createTimetablePlaybackPlans(rows, new Date('2026-01-01T18:39:00+08:00')).find((item) => item.trainId === '304')
 
   assert.ok(plan, 'train 304 is on its 18:37 trip from SKG')
   assert.equal(plan.scheduleNumber, '1260')

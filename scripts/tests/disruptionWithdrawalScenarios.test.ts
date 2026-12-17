@@ -13,6 +13,7 @@ import {
 } from '../../src/trainingScenarios'
 import type { TrainingScenarioKind, TrainingScenarioRuntimeEvent } from '../../src/trainingScenarios'
 import type { OccSessionState } from '../../src/types'
+import { completeRun, finish, startRun } from './support/lesson'
 
 // The two SOP scenarios added after the four originals: the train loop & shuttle
 // service (NEL/OPS/TRA/OP/DEG/14.001.46) and unscheduled train withdrawal
@@ -29,10 +30,11 @@ function apply(session: OccSessionState, actor: SessionActor, command: SessionCo
   return result.session
 }
 
+// Load, then the trainer's Start: the incident happens at Start.
 function load(kind: TrainingScenarioKind, incident: string) {
   const session = createInitialSession()
 
-  return apply(session, trainer, {
+  return startRun(apply(session, trainer, {
     duration: '06:00',
     faultLocation: location,
     incident,
@@ -40,14 +42,14 @@ function load(kind: TrainingScenarioKind, incident: string) {
     timetableName: session.timetableName,
     trainingMode: 'ASSESSMENT',
     type: 'LOAD_SCENARIO',
-  })
+  }))
 }
 
 function event(session: OccSessionState, value: TrainingScenarioRuntimeEvent) {
   const result = applyTrainingScenarioRuntimeEvent(session, value)
 
   assert.equal(result.allowed, true, `${value.type}: ${result.next.scenarioNotice.text}`)
-  return result.next
+  return finish(session, result.next)
 }
 
 function logCalls(session: OccSessionState, messageIds: readonly string[], station?: string) {
@@ -103,25 +105,24 @@ trainingScenarioDefinitions
     assert.equal(scoreTrainingScenario(session).completedTasks, 0)
 
     // Ending before the critical calls does not pass.
-    assert.equal(scoreTrainingScenario({ ...session, scenarioMode: 'COMPLETE' }).result, 'NEEDS REVIEW')
+    assert.equal(scoreTrainingScenario({ ...session, scenarioMode: 'COMPLETE' }).result, 'STOPPED')
 
     session = logCalls(session, definition.tasks.flatMap((task) => task.commsMessageIds ?? []), 'PTP')
-    session = event(session, { source: 'Test', type: 'SCENARIO_REVIEWED' })
+    session = completeRun(session)
 
     const score = scoreTrainingScenario(session)
 
     assert.deepEqual(score.taskResults.filter((task) => !task.complete).map((task) => task.id), [], incident)
     assert.equal(score.result, 'PASS', incident)
-    assert.equal(score.score, 100, incident)
   }
 }
 
-// Scheduled withdrawal: one step per step of the client's procedure document.
+// Scheduled withdrawal (the timed lessons): one step per step of the client's
+// procedure document for each train; routing at PGC and SKG, UNFLEET and UNSET
+// R608_600 only for the first train (Haziq, 11 Dec).
 {
-  const definition = findTrainingScenarioDefinition('TRAIN_WITHDRAWAL')
-
-  assert.deepEqual(definition.tasks.map((task) => task.label), [
-    'Select the train to withdraw',
+  const definition = findTrainingScenarioDefinition('TRAIN_WITHDRAWAL', 'AM peak')
+  const steps = [
     'Train arrived at PGC NB platform, doors opened',
     'Open train window and change the Train Readiness Mode to "Mainline Off Service"',
     'Observe train doors closed',
@@ -137,8 +138,16 @@ trainingScenarioDefinitions
     'Issue Arrival & Departure Time',
     'Check Train information page, "Action Needed" from "YES" changed to "NO"',
     'Train departs from PGC NB to Depot',
-    'Review final withdrawal state',
-  ])
+  ]
+  const once = new Set([steps[5], steps[7], steps[8], steps[9]])
+  const labels = (trainId: string) => definition.tasks
+    .filter((task) => task.trainId === trainId)
+    .map((task) => task.label.replace(`${trainId} – `, ''))
+
+  assert.equal(definition.id, 'train-withdrawal')
+  assert.deepEqual(labels('336'), steps)
+  ;['338', '341', '343'].forEach((trainId) => assert.deepEqual(labels(trainId), steps.filter((step) => !once.has(step)), trainId))
+  assert.equal(definition.tasks.at(-1)?.label, 'Review final withdrawal state')
 }
 
 // Unscheduled withdrawal: the train is placed and held at the chosen platform.
@@ -166,7 +175,7 @@ trainingScenarioDefinitions
 
   const missingCalls = scoreTrainingScenario({ ...session, scenarioMode: 'COMPLETE' })
 
-  assert.equal(missingCalls.result, 'NEEDS REVIEW')
+  assert.equal(missingCalls.result, 'STOPPED')
   assert.deepEqual(missingCalls.taskResults.filter((task) => !task.complete && task.critical).map((task) => task.id), [
     'driver-unscheduled-withdrawal',
     'station-unscheduled-withdrawal',
@@ -175,11 +184,10 @@ trainingScenarioDefinitions
   ])
 
   session = logCalls(session, definition.tasks.flatMap((task) => task.commsMessageIds ?? []), 'SER')
-  session = event(session, { source: 'Test', type: 'SCENARIO_REVIEWED' })
+  session = completeRun(session)
 
   const score = scoreTrainingScenario(session)
 
   assert.deepEqual(score.taskResults.filter((task) => !task.complete).map((task) => task.id), [])
   assert.equal(score.result, 'PASS')
-  assert.equal(score.score, 100)
 }

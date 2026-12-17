@@ -1,9 +1,11 @@
 import { getCommsMessage } from './comms/commsCatalog'
 import type { SessionCommandType } from './session-commands/types'
+import { getNotesStatus } from './reportNotes'
+import type { NotesStatus, SignedNotes } from './reportNotes'
 import { trainingAidLabels } from './trainingAids'
 import type { TrainingAid } from './trainingAids'
 
-// Past runs and trainee progress, built from the archived reports (scored by the
+// Past runs and trainee progress, built from the archived reports (judged by the
 // server) and the action log. Shared by the server (server/history.ts) and pages.
 
 export type RunTrainee = { id: string; name: string }
@@ -16,17 +18,25 @@ export type RunSummary = {
   completedAt?: string
   durationLabel?: string
   exercise?: number
+  // Why a timed lesson failed (the Report's first To discuss line); missing on other runs.
+  failReason?: string
   id: string
   mode?: string
+  // The trainer's notes now, their version and whether a sign-off covers
+  // them; signed: the last signed version (src/reportNotes.ts).
   notes: string
+  notesStatus: NotesStatus
+  notesVersion: number
   // The trainee's refused actions, oldest first; missing on older reports.
   refusals?: string[]
-  rejectedActions: number
-  result: string
+  // PASS, FAIL or STOPPED (the trainer ended the run, or it never finished).
+  result: 'PASS' | 'FAIL' | 'STOPPED'
+  // The scenario the run was; missing on older reports.
+  scenarioId?: string
   scenarioTitle: string
-  score: number
   sessionCode?: string
   sessionId?: string
+  signed?: SignedNotes
   startedAt?: string
   trainees: RunTrainee[]
 }
@@ -34,8 +44,12 @@ export type RunSummary = {
 export type RunTaskResult = {
   complete: boolean
   critical?: boolean
+  // The step's id, and its lesson train (a lesson with several trains); older
+  // reports may lack them (src/stepTable.ts reads the train from the id).
+  id?: string
   label: string
   monitor?: string
+  trainId?: string
 }
 
 // One command from the action log, during the run.
@@ -57,9 +71,8 @@ export type RunDetail = RunSummary & {
 }
 
 export type ScenarioProgress = {
-  averageScore: number
-  bestScore: number
-  lastResult: string
+  fails: number
+  lastResult: RunSummary['result']
   lastRunAt?: string
   passes: number
   runs: number
@@ -71,8 +84,8 @@ export type TraineeProgress = {
   // Newest first.
   runs: RunSummary[]
   totals: {
-    averageScore: number
     completed: number
+    failed: number
     passed: number
     runs: number
   }
@@ -81,6 +94,14 @@ export type TraineeProgress = {
 
 const asString = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
 const asNumber = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
+
+// A stored result as Pass, Fail or Stopped. Runs saved before Pass/Fail only
+// may say "Needs review" or "In progress": they read as Stopped.
+export function toRunResult(value: unknown): RunSummary['result'] {
+  const text = typeof value === 'string' ? value.toUpperCase() : ''
+
+  return text === 'PASS' ? 'PASS' : text === 'FAIL' ? 'FAIL' : 'STOPPED'
+}
 const pad = (value: number) => String(value).padStart(2, '0')
 
 // A run's id: its session and when it started. The server keys its report by
@@ -135,7 +156,7 @@ export function getRunTime(run: Pick<RunSummary, 'completedAt' | 'startedAt'>) {
 }
 
 // Reads an archived report. Older reports (before phase 2) have fewer fields.
-export function toRunSummary(report: { id: string; notes: unknown; summary: Record<string, unknown> }): RunSummary {
+export function toRunSummary(report: { id: string; notes: unknown; notesVersion?: number; signed?: SignedNotes; summary: Record<string, unknown> }): RunSummary {
   const summary = report.summary
   const trainees = Array.isArray(summary.trainees)
     ? (summary.trainees as Array<Partial<RunTrainee>>).filter((trainee): trainee is RunTrainee => (
@@ -154,16 +175,19 @@ export function toRunSummary(report: { id: string; notes: unknown; summary: Reco
     // mm:ss; older reports wrote "3m 05s" but also kept the seconds.
     durationLabel: typeof summary.durationSeconds === 'number' ? formatDuration(summary.durationSeconds) : asString(summary.durationLabel),
     exercise: typeof summary.exercise === 'number' ? summary.exercise : undefined,
+    failReason: asString(summary.failReason),
     id: report.id,
     mode: asString(summary.mode),
     notes: typeof report.notes === 'string' ? report.notes : '',
+    notesStatus: getNotesStatus(report.notesVersion ?? 0, report.signed),
+    notesVersion: report.notesVersion ?? 0,
     refusals: Array.isArray(summary.refusals) ? summary.refusals.filter((item): item is string => typeof item === 'string') : undefined,
-    rejectedActions: asNumber(summary.rejectedActions),
-    result: asString(summary.result) ?? 'UNKNOWN',
+    result: toRunResult(summary.result),
+    ...(asString(summary.scenarioId) ? { scenarioId: asString(summary.scenarioId) } : {}),
     scenarioTitle: asString(summary.scenarioTitle) ?? 'Unknown scenario',
-    score: asNumber(summary.score),
     sessionCode: asString(summary.sessionCode),
     sessionId: asString(summary.sessionId),
+    ...(report.signed ? { signed: report.signed } : {}),
     startedAt: asString(summary.startedAt),
     trainees,
   }
@@ -174,13 +198,13 @@ export function toRunTasks(summary: Record<string, unknown>): RunTaskResult[] {
     ? (summary.taskMetrics as Array<Record<string, unknown>>).map((task) => ({
         complete: task.complete === true,
         critical: task.critical === true,
+        ...(asString(task.id) ? { id: asString(task.id) } : {}),
         label: asString(task.label) ?? 'Task',
         monitor: asString(task.monitor),
+        ...(asString(task.trainId) ? { trainId: asString(task.trainId) } : {}),
       }))
     : []
 }
-
-const average = (values: number[]) => (values.length ? Math.round(values.reduce((total, value) => total + value, 0) / values.length) : 0)
 
 // One trainee's record: completed runs count towards pass rate and averages.
 export function summarizeProgress(trainee: RunTrainee, allRuns: readonly RunSummary[]): TraineeProgress {
@@ -195,8 +219,7 @@ export function summarizeProgress(trainee: RunTrainee, allRuns: readonly RunSumm
   return {
     byScenario: [...byTitle.entries()]
       .map(([scenarioTitle, scenarioRuns]) => ({
-        averageScore: average(scenarioRuns.map((run) => run.score)),
-        bestScore: Math.max(...scenarioRuns.map((run) => run.score)),
+        fails: scenarioRuns.filter((run) => run.result === 'FAIL').length,
         lastResult: scenarioRuns[0].result,
         lastRunAt: getRunTime(scenarioRuns[0]) || undefined,
         passes: scenarioRuns.filter((run) => run.result === 'PASS').length,
@@ -206,8 +229,8 @@ export function summarizeProgress(trainee: RunTrainee, allRuns: readonly RunSumm
       .sort((left, right) => left.scenarioTitle.localeCompare(right.scenarioTitle)),
     runs,
     totals: {
-      averageScore: average(completed.map((run) => run.score)),
       completed: completed.length,
+      failed: completed.filter((run) => run.result === 'FAIL').length,
       passed: completed.filter((run) => run.result === 'PASS').length,
       runs: runs.length,
     },
@@ -219,14 +242,12 @@ export function summarizeProgress(trainee: RunTrainee, allRuns: readonly RunSumm
 const ACTION_LABELS: Partial<Record<SessionCommandType, string>> = {
   ACK_ALARMS: 'Acknowledged alarms',
   ARRIVAL_DESTINATION: 'Set arrival destination',
-  ASSIGN_LAUNCH_TRAIN: 'Assigned the launch train',
   ASSIGN_TRAINEE: 'Assigned a trainee',
   CONFIRM_TASK: 'Confirmed a checklist step',
   ITAMA_ACK: 'Acknowledged ITAMA status',
   ITAMA_CONFIRM: 'Confirmed ITAMA',
   LOAD_SCENARIO: 'Loaded the scenario',
   LOG_CALL: 'Made a call',
-  MANUAL_ROUTE_COMPLETED: 'Train reached the end of its route',
   OPEN_TRAIN_VIEW: 'Opened a train view',
   RESET_SCENARIO: 'Stopped the scenario',
   RESET_SESSION: 'Reset the session',
@@ -238,6 +259,7 @@ const ACTION_LABELS: Partial<Record<SessionCommandType, string>> = {
   SET_TIMETABLE_VIEW: 'Changed the timetable view',
   PTI_INITIALISATION: 'PTI initialisation',
   SIGNAL_ROUTE: 'Set or unset a signal route',
+  START_SCENARIO: 'Started the run',
   SIGNAL_ROUTE_FLEET: 'Fleet or unfleet a signal route',
   TIMETABLE_TRIP_ACTION: 'Timetable trip action',
   TRAIN_DEPARTURE: 'Confirmed a departure',
@@ -246,7 +268,7 @@ const ACTION_LABELS: Partial<Record<SessionCommandType, string>> = {
   TRAIN_READINESS: 'Train readiness command',
   TRAINEE_JOIN: 'Joined the exercise',
   TRAINEE_LEAVE: 'Left the exercise',
-  USE_TRAINING_AID: 'Used a training aid',
+  USE_TRAINING_AID: 'Used a tip',
 }
 
 export function describeAction(type: string | null) {

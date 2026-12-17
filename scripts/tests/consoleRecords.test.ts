@@ -11,10 +11,17 @@ import type { SessionSnapshotMessage } from '../../src/session-commands/protocol
 import type { SessionActor, SessionCommand } from '../../src/session-commands/types'
 import { getSessionId } from '../../src/sessionCode'
 import { createInitialSession } from '../../src/sessionState'
-import { getEligibleLaunchScenarioTargetOptions } from '../../src/training-scenarios/targetSelection'
+import { checkRunGuard, NOT_STARTED_TRAINEE_REASON } from '../../src/session-commands/runGuards'
 import { findTrainingScenarioDefinition, scoreTrainingScenario } from '../../src/trainingScenarios'
 import type { OccSessionState } from '../../src/types'
 import { startBackend, stopBackend, TEST_PASSWORD, testTrainee } from './support/backend'
+import { hms, startRun, tickTo } from './support/lesson'
+import { setLineMapLostChecksForTests } from '../../src/session-commands/lineMapLost'
+import { setWrongCommandChecksForTests } from '../../src/training-scenarios/wrongCommand'
+
+// This test runs a lesson's commands in any order: the wrong-command rule is off.
+setWrongCommandChecksForTests(false)
+setLineMapLostChecksForTests(false)
 
 // The trainer console and the run records (UAT fixes, wave 1): wrong actions,
 // the launch train, one trainee per exercise, the refused Complete, and notes
@@ -35,7 +42,7 @@ function apply(session: OccSessionState, actor: SessionActor, command: SessionCo
   return result.session
 }
 
-function load(session: OccSessionState, kind: 'DOOR_FAULT' | 'TRAIN_LAUNCH', incident: string) {
+function loadOnly(session: OccSessionState, kind: 'DOOR_FAULT' | 'TRAIN_LAUNCH', incident: string) {
   return apply(session, trainer, {
     duration: '06:00',
     incident: findTrainingScenarioDefinition(kind, incident).incident,
@@ -44,6 +51,11 @@ function load(session: OccSessionState, kind: 'DOOR_FAULT' | 'TRAIN_LAUNCH', inc
     trainingMode: 'PRACTICE',
     type: 'LOAD_SCENARIO',
   })
+}
+
+// Load, then the trainer's Start.
+function load(session: OccSessionState, kind: 'DOOR_FAULT' | 'TRAIN_LAUNCH', incident: string) {
+  return startRun(loadOnly(session, kind, incident))
 }
 
 function withTrainee(session = createInitialSession()) {
@@ -67,26 +79,28 @@ const wrongRoute: SessionCommand = { routeLabel: 'Route NOWHERE', set: true, sig
   assert.equal(row.actor, 'Alex Tan')
   assert.equal(row.actorRole, 'trainee')
   assert.equal(row.detail, 'Route NOWHERE cannot be commanded from S655.')
-  assert.equal(scoreTrainingScenario(refused.session).rejectedActions, 1)
+  assert.deepEqual(refused.session.runLedger.refusals, ['Route NOWHERE cannot be commanded from S655.'])
   session = refused.session
 
-  // The trainer's refused Complete: recorded as theirs, not a wrong action, and
-  // no notice left on the trainee's screens.
-  const noticeBefore = session.scenarioNotice
+  // The trainer's Complete with steps still open: the run ends, the open
+  // steps are Not done and the result is Stopped. It is
+  // the trainer's, on the Live feed, and not a wrong action.
   const complete = run(session, trainer, { state: 'COMPLETE', type: 'SET_SCENARIO_STATE' })
 
-  assert.equal(complete.accepted, false)
-  assert.match(complete.reason ?? '', /^Cannot complete yet\. Open: /)
-  assert.deepEqual(complete.session.scenarioNotice, noticeBefore, 'the warning goes to the console only')
+  assert.equal(complete.accepted, true)
+  assert.equal(complete.session.scenarioMode, 'COMPLETE')
+  assert.equal(complete.session.runLedger.outcome?.result, 'STOPPED')
+  assert.ok((complete.session.runLedger.outcome?.openStepIds.length ?? 0) > 0, 'open steps recorded')
+  assert.equal(complete.session.evidenceLog[0].kind, 'run-control')
+  assert.equal(scoreTrainingScenario(complete.session).result, 'STOPPED')
   assert.equal(complete.session.evidenceLog[0].actorRole, 'trainer')
   assert.equal(isWrongAction(complete.session.evidenceLog[0]), false)
-  assert.equal(scoreTrainingScenario(complete.session).rejectedActions, 1, 'still one wrong action')
+  assert.equal(complete.session.runLedger.refusals.length, 1, 'still one refusal in the record')
 
   // The report lists only the trainee's refusal, matching the count.
   const summary = buildScenarioReport(complete.session).archiveSummary
 
   assert.deepEqual(summary.refusals, ['Route NOWHERE cannot be commanded from S655.'])
-  assert.equal(summary.rejectedActions, 1)
 
   // Nothing is recorded outside a run, or for screen plumbing.
   const idle = withTrainee()
@@ -95,38 +109,20 @@ const wrongRoute: SessionCommand = { routeLabel: 'Route NOWHERE', set: true, sig
   assert.equal(run(session, otherTrainee, { traineeId: 'alex.tan', type: 'TRAINEE_LEAVE' }).session, session)
 }
 
-// 2. The trainer's Assign train chooses the launch train and completes only the
-// trainer's own (unweighted) step; the trainee's own steps still earn points.
+// 2. The launch lesson: before Start the trainee's commands wait for the
+// trainer; once 313 is at RT1 the trainee's own steps count.
 {
-  const loaded = load(withTrainee(), 'TRAIN_LAUNCH', 'Train launch')
-  const assigned = apply(loaded, trainer, { trainId: '306', type: 'ASSIGN_LAUNCH_TRAIN' })
+  const loaded = loadOnly(withTrainee(), 'TRAIN_LAUNCH', 'AM peak')
+  const openInspector: SessionCommand = { page: 'information', trainId: '313', type: 'SELECT_TRAIN', view: 'inspector' }
   const taskDone = (session: OccSessionState, taskId: string) => scoreTrainingScenario(session).taskResults.find((task) => task.id === taskId)!.complete
+  assert.equal(checkRunGuard(loaded, openInspector, trainee), NOT_STARTED_TRAINEE_REASON, 'not started')
 
-  assert.equal(assigned.activeScenario.targetTrainId, '306')
-  assert.equal(assigned.scenarioTasks.selectTrain, false, 'selectTrain flag')
-  assert.equal(taskDone(assigned, 'assign-launch-train'), true, 'the trainer\'s step')
-  assert.equal(taskDone(assigned, 'launch-open-inspector'), false, 'no points for the trainee')
-  assert.equal(scoreTrainingScenario(assigned).score, scoreTrainingScenario(loaded).score)
+  const atRt1 = tickTo(startRun(loaded), hms(7, 1))
+  const selected = apply(atRt1, trainee, openInspector)
 
-  const selected = apply(assigned, trainee, { page: 'information', trainId: '306', type: 'SELECT_TRAIN', view: 'inspector' })
-
-  assert.equal(taskDone(selected, 'launch-open-inspector'), true)
-  assert.equal(selected.activeScenario.targetTrainId, '306')
-
-  // A refused assignment (another train once the route is set) leaves the
-  // trainee's screens alone: the reason goes back to the console only.
-  let routed = apply(selected, trainee, { command: 'MAINLINE SERVICE', trainId: '306', type: 'TRAIN_READINESS' })
-
-  routed = apply(routed, trainee, { routeLabel: 'Route R655_617', set: true, signalLabel: 'S655', type: 'SIGNAL_ROUTE' })
-
-  const otherTrainId = getEligibleLaunchScenarioTargetOptions(routed).find((option) => option.trainId !== '306')!.trainId
-  const refused = run(routed, trainer, { trainId: otherTrainId, type: 'ASSIGN_LAUNCH_TRAIN' })
-
-  assert.equal(refused.accepted, false, 'refused assign')
-  assert.equal(refused.reason, 'Launch target is already active. Reset the scenario before changing trains.')
-  assert.deepEqual(refused.session.scenarioNotice, routed.scenarioNotice)
-  assert.equal(refused.session.activeScenario.targetTrainId, '306')
-  assert.equal(scoreTrainingScenario(refused.session).rejectedActions, scoreTrainingScenario(routed).rejectedActions, 'not a wrong action')
+  assert.equal(taskDone(atRt1, 'launch-open-inspector-313'), false)
+  assert.equal(taskDone(selected, 'launch-open-inspector-313'), true)
+  assert.equal(selected.activeScenario.targetTrainId, '313')
 }
 
 // 3. One trainee per exercise; the one in it can join again.
@@ -180,6 +176,7 @@ try {
     trainingMode: 'PRACTICE',
     type: 'LOAD_SCENARIO',
   })).body.accepted, true)
+  assert.equal((await server.command(trainer, { type: 'START_SCENARIO' })).body.accepted, true)
 
   // A wrong action that changes nothing else is still in the server's session.
   const refused = await server.command({ ...testTrainee }, wrongRoute)
@@ -190,7 +187,7 @@ try {
 
   assert.equal(live.evidenceLog[0].result, 'rejected')
   assert.equal(live.evidenceLog[0].actor, testTrainee.name)
-  assert.equal(scoreTrainingScenario(live).rejectedActions, 1)
+  assert.deepEqual(live.runLedger.refusals, ['Route NOWHERE cannot be commanded from S655.'])
 
   // Stop: the run is kept, and its id is the one the console links to.
   const runId = getRunId(getSessionId(live), live.sessionMeta.startedAt)
@@ -201,21 +198,24 @@ try {
 
   assert.deepEqual(runs.map((item) => [item.id, item.completed]), [[runId, false]])
   assert.deepEqual(runs[0].refusals, ['Route NOWHERE cannot be commanded from S655.'])
-  assert.equal(runs[0].rejectedActions, 1)
+  assert.equal(runs[0].result, 'STOPPED')
 
   // Trainer notes on the stopped run; trainees cannot write them.
   const notesPath = `/api/history/${encodeURIComponent(runId)}/notes`
 
-  assert.equal((await api(notesPath, trainerToken, { notes: 'Check the route before setting it.' })).status, 200)
-  assert.equal((await api(notesPath, alex, { notes: 'x' })).status, 403)
-  assert.equal((await api('/api/history/unknown%23run/notes', trainerToken, { notes: 'x' })).status, 404)
+  assert.equal((await api(notesPath, trainerToken, { notes: 'Check the route before setting it.', version: runs[0].notesVersion })).status, 200)
+  assert.equal((await api(notesPath, alex, { notes: 'x', version: 1 })).status, 403)
+  assert.equal((await api('/api/history/unknown%23run/notes', trainerToken, { notes: 'x', version: 0 })).status, 404)
 
   const detail = (await api(`/api/history/${encodeURIComponent(runId)}`, trainerToken)).body.run as RunDetail
 
   assert.equal(detail.notes, 'Check the route before setting it.')
-  assert.equal(detail.score, runs[0].score, 'the score stays the server\'s')
+  assert.equal(detail.result, runs[0].result, 'the result stays the server\'s')
   assert.equal(server.stderr(), '')
 } finally {
   await stopBackend(server.backend)
   await rm(dataDir, { force: true, recursive: true })
 }
+
+setWrongCommandChecksForTests(true)
+setLineMapLostChecksForTests(true)

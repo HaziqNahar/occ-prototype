@@ -77,6 +77,14 @@ function normalizeTimetableLocation(point: string): NormalizedTimetableLocation 
   return normalizedMainlineStationCodes.has(stationCode) ? stationCode : undefined
 }
 
+// The PGC platform a row names: where a northbound trip ends, where a
+// southbound trip starts (PGCN upper, PGCS lower).
+function getPgcPlatform(row: TimetableRailPathRow): 'PGCN' | 'PGCS' | undefined {
+  const point = (row.run === 'SB' ? row.originPoint : row.destinationPoint).trim().toUpperCase()
+
+  return point === 'PGCN' || point === 'PGCS' ? point : undefined
+}
+
 export function resolveTimetableRailPath(row: TimetableRailPathRow): TimetableRailPathResolution | undefined {
   const origin = normalizeTimetableLocation(row.originPoint)
   const selectedStation = normalizeTimetableLocation(row.selectedStation ?? row.stationPoint)
@@ -86,6 +94,7 @@ export function resolveTimetableRailPath(row: TimetableRailPathRow): TimetableRa
     matchesTimetableRoutePath(candidate, {
       destination,
       origin,
+      pgcPlatform: getPgcPlatform(row),
       run: row.run,
       station,
     })
@@ -113,6 +122,7 @@ function matchesTimetableRoutePath(
   context: {
     destination: NormalizedTimetableLocation | undefined
     origin: NormalizedTimetableLocation | undefined
+    pgcPlatform: 'PGCN' | 'PGCS' | undefined
     run: string
     station: NormalizedTimetableLocation | undefined
   },
@@ -125,11 +135,16 @@ function matchesTimetableRoutePathMatcher(
   context: {
     destination: NormalizedTimetableLocation | undefined
     origin: NormalizedTimetableLocation | undefined
+    pgcPlatform: 'PGCN' | 'PGCS' | undefined
     run: string
     station: NormalizedTimetableLocation | undefined
   },
 ): boolean {
   if (matcher.run && matcher.run !== context.run) {
+    return false
+  }
+
+  if (matcher.pgcPlatform && matcher.pgcPlatform !== context.pgcPlatform) {
     return false
   }
 

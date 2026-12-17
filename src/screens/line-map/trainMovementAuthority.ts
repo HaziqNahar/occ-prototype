@@ -14,6 +14,7 @@ import {
 } from './trainMovementRoutes'
 import type { TrainRouteAnimationPoint, TrainRouteAnimationStep } from './trainMovementRoutes'
 import {
+  MANUAL_LINE_MAP_ROUTE_PATH_DEFINITIONS,
   getManualLineMapRoutePathCandidates,
   getManualLineMapRoutePathLatestSetRouteUpdatedAt,
   getManualLineMapRoutePathSetRouteCount,
@@ -32,6 +33,9 @@ export type TrainMovementAuthorityDecision = {
   service: 'NB' | 'SB'
   stateRouteSteps: readonly TrainRouteAnimationStep[]
   getStateRouteStepIndex: (movementStepIndex: number) => number
+  // The manual path (lineMapRoutePaths.ts) the train moves on; a move kept in
+  // the session names it (training-scenarios/trainMovement.ts).
+  pathId: string
 } | {
   allowed: false
   reason: string
@@ -106,16 +110,30 @@ export function resolveTrainMovementAuthority(
     }
   }
 
+  return createManualTrainMovementAuthority(routePath)
+}
+
+function createManualTrainMovementAuthority(
+  routePath: ManualLineMapRoutePathDefinition,
+): Extract<TrainMovementAuthorityDecision, { allowed: true }> {
   return {
     allowed: true,
     direction: routePath.direction ?? 'left',
     getStateRouteStepIndex: (movementStepIndex) => getManualLineMapRoutePathStateStepIndex(routePath, movementStepIndex),
     movementRouteSteps: routePath.movementRouteSteps,
+    pathId: routePath.id,
     routeLabel: routePath.routeLabel,
     routeLabels: routePath.routeLabels,
     service: routePath.service ?? 'SB',
     stateRouteSteps: routePath.stateRouteSteps,
   }
+}
+
+// The movement authority of a manual path, by its id (a move kept in the session).
+export function getManualTrainMovementAuthorityByPathId(pathId: string) {
+  const routePath = MANUAL_LINE_MAP_ROUTE_PATH_DEFINITIONS.find((item) => item.id === pathId)
+
+  return routePath ? createManualTrainMovementAuthority(routePath) : undefined
 }
 
 function getManualRouteDestinationKind(

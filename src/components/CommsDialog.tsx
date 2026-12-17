@@ -6,17 +6,23 @@ import {
   getCommsRecipient,
 } from '../comms/commsCatalog'
 import type { CommsChannel, CommsRecipientId, CommsRequest } from '../comms/commsCatalog'
+import type { CommandOutcome } from '../commandResult'
+import { useCommandResult } from '../useCommandResult'
 import usePopupDrag from './train-control/usePopupDrag'
 
 type CommsDialogProps = {
   channel: CommsChannel
   onClose: () => void
-  onSend: (request: CommsRequest) => void
+  // Logs the call; resolves with the server's answer.
+  onSend: (request: CommsRequest) => Promise<CommandOutcome>
+  // Why a call cannot be logged now (the run is not started, paused or
+  // ended): Send stays disabled and the Status says why.
+  sendBlockedReason?: string | null
   selectedTrainId?: string
   trainIds: readonly string[]
 }
 
-function CommsDialog({ channel, onClose, onSend, selectedTrainId, trainIds }: CommsDialogProps) {
+function CommsDialog({ channel, onClose, onSend, sendBlockedReason = null, selectedTrainId, trainIds }: CommsDialogProps) {
   const popupDrag = usePopupDrag()
   const [recipientId, setRecipientId] = useState<CommsRecipientId>(
     commsRecipients.find((recipient) => recipient.channel === channel)?.id ?? 'DRIVER',
@@ -27,22 +33,33 @@ function CommsDialog({ channel, onClose, onSend, selectedTrainId, trainIds }: Co
   const [trainId, setTrainId] = useState(selectedTrainId ?? trainIds[0] ?? '')
   const [station, setStation] = useState<string>('SKG')
   const [note, setNote] = useState('')
-  const [lastSent, setLastSent] = useState('')
+  const command = useCommandResult()
   const activeMessageId = messages.some((message) => message.id === messageId) ? messageId : messages[0]?.id ?? ''
+  const canSend = Boolean(activeMessageId) && !sendBlockedReason && !command.pending
+  // Logged only once the server has kept the call; a refusal keeps the
+  // remarks and shows the reason (OCC-13).
+  const statusText = command.result.state === 'accepted'
+    ? `Logged: ${command.result.label}`
+    : command.result.state !== 'idle'
+      ? command.text
+      : sendBlockedReason ?? 'Ready'
 
-  const send = () => {
-    if (!activeMessageId) {
+  const send = async () => {
+    if (!canSend) {
       return
     }
 
-    onSend({
+    const label = messages.find((message) => message.id === activeMessageId)?.label ?? ''
+    const outcome = await command.run(label, () => onSend({
       messageId: activeMessageId,
       note,
       station: recipient.needsStation ? station : undefined,
       trainId: recipient.needsTrain ? trainId : undefined,
-    })
-    setLastSent(messages.find((message) => message.id === activeMessageId)?.label ?? '')
-    setNote('')
+    }))
+
+    if (outcome.accepted) {
+      setNote('')
+    }
   }
 
   return (
@@ -66,7 +83,7 @@ function CommsDialog({ channel, onClose, onSend, selectedTrainId, trainIds }: Co
               const nextRecipient = event.target.value as CommsRecipientId
               setRecipientId(nextRecipient)
               setMessageId(getCommsMessagesFor(nextRecipient)[0]?.id ?? '')
-              setLastSent('')
+              command.reset()
             }}
           >
             {commsRecipients.map((item) => (
@@ -94,7 +111,7 @@ function CommsDialog({ channel, onClose, onSend, selectedTrainId, trainIds }: Co
         )}
         <label className="comms-dialog-field">
           <span>Message</span>
-          <select value={activeMessageId} onChange={(event) => { setMessageId(event.target.value); setLastSent('') }}>
+          <select value={activeMessageId} onChange={(event) => { setMessageId(event.target.value); command.reset() }}>
             {messages.map((message) => <option key={message.id} value={message.id}>{message.label}</option>)}
           </select>
         </label>
@@ -109,10 +126,10 @@ function CommsDialog({ channel, onClose, onSend, selectedTrainId, trainIds }: Co
         </label>
         <label className="line-map-popup-status">
           <span>Status</span>
-          <output>{lastSent ? `Logged: ${lastSent}` : 'Ready'}</output>
+          <output>{statusText}</output>
         </label>
         <div className="line-map-popup-actions line-map-popup-actions--right">
-          <button type="button" disabled={!activeMessageId} onClick={send}>Send</button>
+          <button type="button" disabled={!canSend} onClick={() => void send()} title={sendBlockedReason ?? undefined}>Send</button>
           <button type="button" onClick={onClose}>Close</button>
         </div>
       </div>

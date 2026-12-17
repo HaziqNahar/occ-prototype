@@ -1,18 +1,13 @@
-import { RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS } from '../screens/line-map/trainMovementRoutes'
-import type { OccSessionState, TimetableRow, TrainState } from '../types'
+import type { OccSessionState, TrainState } from '../types'
 import { getTrainingScenarioDefinition } from './definitions'
+import { isLaunchLesson, isLaunchLessonTrainInPlay } from './launchLesson'
 import {
   revealTrainingScenarioTargetTrain,
   stageTrainLaunchScenarioAtSignal,
   stageTrainWithdrawalScenarioAtPlatform,
-  upsertScenarioWorkflowTrain,
 } from './runtimeState'
-import { getBaselineTrainState } from '../sessionState'
-import { clearTrainRecovery, startTrainRecovery } from './actionNeeded'
-import type {
-  TrainingScenarioLaunchTargetOption,
-  TrainingScenarioRuntimeEvent,
-} from './types'
+import { isWithdrawalLesson, isWithdrawalLessonTrainInPlay } from './withdrawalLesson'
+import type { TrainingScenarioRuntimeEvent } from './types'
 
 export function getActiveTrainingScenarioTargetTrainId(session: OccSessionState) {
   const definition = getTrainingScenarioDefinition(session.activeScenario.id)
@@ -31,7 +26,19 @@ export function getActiveTrainingScenarioTargetTrainId(session: OccSessionState)
   return session.activeScenario.targetTrainId ?? definition.defaultTargetTrainId
 }
 
+// In a launch lesson every lesson train on the map and not yet handed over is
+// a scenario train: the trainee may get the next one ready while the one before
+// runs to SKG NB. In a withdrawal lesson every lesson train on the map is: the
+// one at PGC NB and the one before on its way to the depot.
 export function isActiveTrainingScenarioTargetTrain(session: OccSessionState, trainId: string) {
+  if (isLaunchLesson(session)) {
+    return isLaunchLessonTrainInPlay(session, trainId)
+  }
+
+  if (isWithdrawalLesson(session)) {
+    return isWithdrawalLessonTrainInPlay(session, trainId)
+  }
+
   return trainId === getActiveTrainingScenarioTargetTrainId(session)
 }
 
@@ -60,31 +67,6 @@ export function getTrainingScenarioTrainActionDetail(
   return `${actionLabel}. Active scenario target remains Train ${getActiveTrainingScenarioTargetTrainId(session)}.`
 }
 
-export function getEligibleLaunchScenarioTargetOptions(session: OccSessionState): TrainingScenarioLaunchTargetOption[] {
-  const optionsByTrainId = new Map<string, TrainingScenarioLaunchTargetOption>()
-
-  session.timetableRows.forEach((row) => {
-    if (!isEligibleLaunchScenarioTargetRow(row)) {
-      return
-    }
-
-    if (optionsByTrainId.has(row.train)) {
-      return
-    }
-
-    optionsByTrainId.set(row.train, {
-      destinationPoint: normalizeScenarioPointCode(row.destinationPoint),
-      scheduleNumber: row.sched,
-      trainId: row.train,
-    })
-  })
-
-  return Array.from(optionsByTrainId.values()).sort((left, right) => (
-    Number(left.scheduleNumber) - Number(right.scheduleNumber)
-    || Number(left.trainId) - Number(right.trainId)
-  ))
-}
-
 export function bindScenarioTargetForRuntimeEvent(
   current: OccSessionState,
   event: TrainingScenarioRuntimeEvent,
@@ -111,42 +93,17 @@ function isEligibleWithdrawalScenarioTarget(train: TrainState | undefined) {
   )
 }
 
-function normalizeScenarioPointCode(value: string | undefined) {
-  return (value ?? '').trim().toUpperCase()
-}
-
-type LaunchTargetTimetableRow = Pick<
-  TimetableRow,
-  'destinationPoint' | 'run' | 'selectedStation' | 'stationPoint'
->
-
-function isEligibleLaunchScenarioTargetRow(row: LaunchTargetTimetableRow) {
-  const run = normalizeScenarioPointCode(row.run)
-  const stationPoint = normalizeScenarioPointCode(row.stationPoint)
-  const selectedStation = normalizeScenarioPointCode(row.selectedStation)
-  const destinationPoint = normalizeScenarioPointCode(row.destinationPoint)
-  const stationIsSkg = stationPoint.startsWith('SKG') || selectedStation.startsWith('SKG')
-  const destinationIsScopedMainline = destinationPoint.startsWith('PGL') || destinationPoint.startsWith('PGC')
-
-  return run === 'NB'
-    && stationIsSkg
-    && destinationIsScopedMainline
-}
-
+// The launch lesson's trains come from the timetable (launchLesson.ts); nobody
+// picks one. Setting R655_617 for the current train puts it at signal S655.
 function bindTrainLaunchScenarioTargetForRuntimeEvent(
   current: OccSessionState,
   event: TrainingScenarioRuntimeEvent,
 ): { allowed: boolean; next: OccSessionState } {
-  const definition = getTrainingScenarioDefinition(current.activeScenario.id)
-
-  if (definition.kind !== 'TRAIN_LAUNCH' || !('trainId' in event)) {
-    return { allowed: true, next: current }
-  }
-
   if (
     event.type === 'ROUTE_SET'
     && event.routeLabel === 'Route R655_617'
     && current.activeScenario.targetTrainId === event.trainId
+    && isActiveTrainingScenarioTargetTrain(current, event.trainId)
   ) {
     return {
       allowed: true,
@@ -154,50 +111,7 @@ function bindTrainLaunchScenarioTargetForRuntimeEvent(
     }
   }
 
-  if (event.type !== 'TRAIN_SELECTED') {
-    return { allowed: true, next: current }
-  }
-
-  const eligibleTrainIds = new Set(getEligibleLaunchScenarioTargetOptions(current).map((option) => option.trainId))
-
-  if (!eligibleTrainIds.has(event.trainId)) {
-    return {
-      allowed: false,
-      next: {
-        ...current,
-        scenarioNotice: {
-          text: 'Select an eligible SKG timetable launch train.',
-          tone: 'warning' as const,
-        },
-      },
-    }
-  }
-
-  if (
-    current.activeScenario.targetTrainId
-    && current.activeScenario.targetTrainId !== event.trainId
-    && (
-      current.scenarioTasks.setRoute
-      || current.scenarioTasks.dispatchTrain
-      || current.scenarioTasks.completeScenario
-    )
-  ) {
-    return {
-      allowed: false,
-      next: {
-        ...current,
-        scenarioNotice: {
-          text: 'Launch target is already active. Reset the scenario before changing trains.',
-          tone: 'warning' as const,
-        },
-      },
-    }
-  }
-
-  return {
-    allowed: true,
-    next: bindTrainLaunchScenarioTarget(current, event.trainId),
-  }
+  return { allowed: true, next: current }
 }
 
 function bindTrainWithdrawalScenarioTargetForRuntimeEvent(
@@ -243,61 +157,5 @@ function bindTrainWithdrawalScenarioTargetForRuntimeEvent(
       selectedTrainId: event.trainId,
       trains: revealTrainingScenarioTargetTrain(current.trains, event.trainId),
     }, event.trainId),
-  }
-}
-
-// Selecting the launch train again (opening its inspector, say) keeps what the
-// trainee has done to it; only a newly chosen train gets the start state.
-function bindTrainLaunchScenarioTarget(current: OccSessionState, trainId: string) {
-  const signalStep = RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS[1]
-  const isNewTarget = current.activeScenario.targetTrainId !== trainId
-  const existingTrain = current.trains.find((train) => train.id === trainId)
-  const trains = upsertScenarioWorkflowTrain(
-    current.trains,
-    trainId,
-    signalStep,
-    {
-      direction: 'right',
-      isMoving: false,
-      // Launch step 3: the train arrives at RT1 in Depot Movement.
-      readinessMode: isNewTarget ? 'DEPOT_MOVEMENT' : existingTrain?.readinessMode,
-      service: 'NB',
-      status: 'WAIT',
-    },
-  ).map((train) => {
-    // A launch train swapped for another before launch goes back to its roster state.
-    if (isNewTarget && train.id === current.activeScenario.targetTrainId) {
-      const baselineTrain = getBaselineTrainState(current.timetableName, train.id)
-
-      return clearTrainRecovery({
-        ...train,
-        readinessMode: baselineTrain?.readinessMode ?? 'MAINLINE_SERVICE',
-        scheduleNumber: baselineTrain?.scheduleNumber,
-        trainNumber: baselineTrain?.trainNumber ?? train.id,
-      })
-    }
-
-    if (train.id !== trainId) {
-      return train
-    }
-
-    // Launch step 3: train number 0, schedule number 0, Action Needed YES.
-    return isNewTarget
-      ? startTrainRecovery({ ...train, scheduleNumber: '0', timetablePlayback: false, trainNumber: '0' })
-      : { ...train, timetablePlayback: false }
-  })
-
-  return {
-    ...current,
-    activeScenario: {
-      ...current.activeScenario,
-      targetTrainId: trainId,
-    },
-    scenarioNotice: {
-      text: `Train ${trainId} selected for launch.`,
-      tone: 'info' as const,
-    },
-    selectedTrainId: trainId,
-    trains,
   }
 }

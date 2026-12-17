@@ -1,6 +1,6 @@
 import type { ScenarioMode } from './types'
 
-export type ScenarioTaskStage = 'PRE_ACTION' | 'IN_PROGRESS' | 'VERIFIED' | 'SCORED'
+export type ScenarioTaskStage = 'PRE_ACTION' | 'IN_PROGRESS' | 'VERIFIED' | 'DONE'
 
 type TaskWithCompletion = {
   complete: boolean
@@ -12,8 +12,8 @@ export function getScenarioTaskStageLabel(stage: ScenarioTaskStage) {
       return 'In Progress'
     case 'VERIFIED':
       return 'Verified'
-    case 'SCORED':
-      return 'Scored'
+    case 'DONE':
+      return 'Done'
     default:
       return 'Pre-Action'
   }
@@ -25,8 +25,8 @@ export function getScenarioTaskStageClass(stage: ScenarioTaskStage) {
       return 'is-in-progress'
     case 'VERIFIED':
       return 'is-verified'
-    case 'SCORED':
-      return 'is-scored'
+    case 'DONE':
+      return 'is-done'
     default:
       return 'is-pre-action'
   }
@@ -42,7 +42,7 @@ export function withScenarioTaskStages<T extends TaskWithCompletion>(
     let stage: ScenarioTaskStage
 
     if (task.complete) {
-      stage = scenarioMode === 'COMPLETE' ? 'SCORED' : 'VERIFIED'
+      stage = scenarioMode === 'COMPLETE' ? 'DONE' : 'VERIFIED'
     } else if (index === nextPendingIndex) {
       stage = 'IN_PROGRESS'
     } else {

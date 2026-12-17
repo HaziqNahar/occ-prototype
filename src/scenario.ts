@@ -10,25 +10,25 @@ export function createEmptyScenarioTasks(): ScenarioTaskState {
   }
 }
 
+let evidenceSequence = 0
+
+// A new row has no time yet: the server stamps every new row once, in lesson
+// time, when the change is finished (session-commands/stamps.ts).
 export function createScenarioEvidence(
   source: string,
   action: string,
   result: ScenarioEvidence['result'],
   detail: string,
 ): ScenarioEvidence {
+  evidenceSequence += 1
+
   return {
     action,
     detail,
-    id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    id: `ev-${evidenceSequence.toString(36)}-${Math.random().toString(16).slice(2)}`,
     result,
     source,
-    // 24-hour HH:MM:SS, whatever the server's locale.
-    time: new Date().toLocaleTimeString('en-GB', {
-      hour: '2-digit',
-      hourCycle: 'h23',
-      minute: '2-digit',
-      second: '2-digit',
-    }),
+    time: '',
   }
 }
 
@@ -42,8 +42,9 @@ export function appendScenarioEvidence(
   current: ScenarioEvidence[] | undefined,
   evidence: ScenarioEvidence,
 ) {
-  // Large enough to keep every scored action from a full incident, including calls.
-  return [evidence, ...(current ?? [])].slice(0, 120)
+  // Large enough to keep every scored action from a full incident, including
+  // calls, and from a three-train launch lesson.
+  return [evidence, ...(current ?? [])].slice(0, 400)
 }
 
 export const scenarioTaskList: Array<{ id: ScenarioTaskId; label: string; monitor: string }> = [

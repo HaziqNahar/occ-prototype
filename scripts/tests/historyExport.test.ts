@@ -23,11 +23,12 @@ const run: RunSummary = {
   id: 'K7M2-x#2026-10-13T01:00:00.000Z',
   mode: 'ASSESSMENT',
   notes: 'Calls in order, hold "prompt".',
-  rejectedActions: 1,
+  notesStatus: 'signed',
+  notesVersion: 2,
   result: 'PASS',
   scenarioTitle: 'PSD Obstructed',
-  score: 95,
   sessionCode: 'K7M2',
+  signed: { at: '2026-10-13T01:10:00.000Z', by: 'Sam Lee', notes: 'Calls in order, hold "prompt".', version: 2 },
   startedAt: '2026-10-13T01:00:00.000Z',
   trainees: [{ id: 'alex.tan', name: 'Alex Tan' }],
 }
@@ -36,15 +37,18 @@ const run: RunSummary = {
 {
   const lines = runsToCsv([
     run,
-    { ...run, completed: false, id: 'r2', notes: '', result: 'IN PROGRESS', score: 20 },
+    { ...run, completed: false, id: 'r2', notes: '', notesStatus: 'unsigned', notesVersion: 0, result: 'STOPPED', signed: undefined },
     { ...run, aidsUsed: { locate: 1, showMe: 3 }, id: 'r3', mode: 'PRACTICE' },
+    // Changed after sign-off: the signed words and signer, then the words since.
+    { ...run, id: 'r4', notes: 'Calls in order. Brief again.', notesStatus: 'amended', notesVersion: 3 },
   ]).trimEnd().split('\r\n')
 
-  assert.equal(lines.length, 4)
-  assert.equal(lines[0], 'Date,Trainee,Scenario,Exercise,Session code,Mode,Result,Score %,Time,Wrong actions,Show me used,Locate used,Completed,Trainer notes,Run id')
-  assert.match(lines[1], /,Alex Tan,PSD Obstructed,2,K7M2,assessment,PASS,95,5m 00s,1,,,yes,"Calls in order, hold ""prompt""\.",/)
-  assert.match(lines[2], /,NOT COMPLETED,20,.*,no,,r2$/)
-  assert.match(lines[3], /,practice,PASS,95,5m 00s,1,3,1,yes,/)
+  assert.equal(lines.length, 5)
+  assert.equal(lines[0], 'Date,Trainee,Scenario,Exercise,Session code,Mode,Result,Time,Show me used,Locate used,Completed,Notes status,Signed notes,Signed by,Signed at,Unsigned notes,Run id')
+  assert.match(lines[1], /,Alex Tan,PSD Obstructed,2,K7M2,assessment,PASS,5m 00s,,,yes,Signed,"Calls in order, hold ""prompt""\.",Sam Lee,\d{4}-\d{2}-\d{2} \d{2}:\d{2},,K7M2-x/)
+  assert.match(lines[2], /,STOPPED,.*,no,Not signed,,,,,r2$/)
+  assert.match(lines[4], /,Changed after sign-off,"Calls in order, hold ""prompt""\.",Sam Lee,[^,]+,Calls in order\. Brief again\.,r4$/)
+  assert.match(lines[3], /,practice,PASS,5m 00s,3,1,yes,/)
 }
 
 // One run: summary, checklist and actions with plain action names.
@@ -63,6 +67,8 @@ const run: RunSummary = {
   const csv = runToCsv(detail)
 
   assert.match(csv, /^Run,PSD Obstructed\r\n/)
+  // The signed version and its signer.
+  assert.match(csv, /\r\nNotes status,Signed\r\nSigned notes,"Calls in order, hold ""prompt""\."\r\nSigned by,Sam Lee\r\nSigned at,\d{4}-\d{2}-\d{2} \d{2}:\d{2}\r\nUnsigned notes,\r\n/)
   assert.match(csv, /\r\nChecklist,Done,Critical,Where\r\nApply platform hold on the train,yes,yes,Line Map\r\nReview final incident state,no,,Trainer\r\n/)
   assert.match(csv, /,Alex Tan,trainee,Held a train,Train 345,Done\r\n/)
   assert.match(csv, /,Door command,Train 345,Refused: Hold the train first\.\r\n$/)
@@ -72,6 +78,6 @@ const run: RunSummary = {
 {
   const csv = progressToCsv(summarizeProgress({ id: 'alex.tan', name: 'Alex Tan' }, [run]))
 
-  assert.match(csv, /^Trainee,Alex Tan\r\nUsername,alex.tan\r\nRuns on record,1\r\nCompleted,1\r\nPassed,1\r\nAverage score %,95\r\n/)
-  assert.match(csv, /\r\nPSD Obstructed,1,1,95,95,PASS,/)
+  assert.match(csv, /^Trainee,Alex Tan\r\nUsername,alex.tan\r\nRuns on record,1\r\nCompleted,1\r\nPassed,1\r\nFailed,0\r\n/)
+  assert.match(csv, /\r\nPSD Obstructed,1,1,0,PASS,/)
 }

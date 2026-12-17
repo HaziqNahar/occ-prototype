@@ -6,10 +6,17 @@ import { TRAINING_AIDS } from '../trainingAids'
 import type { TrainingAid } from '../trainingAids'
 import {
   acknowledgeTrainingScenarioMessage,
+  advanceTrainingScenarioClock,
   applyTrainingScenarioProcedure,
-  applyTrainingScenarioTimetableCompletion,
-  applyTrainingScenarioTimetableStep,
 } from '../trainingScenarios'
+import { serverNowMs } from '../serverTime'
+import { getServerControlledTrainIds } from '../training-scenarios/trainMovement'
+import { isDoorFaultLesson } from '../training-scenarios/doorFaultLesson'
+import { failLesson } from '../training-scenarios/lessonEnd'
+import { getLessonPlan } from '../training-scenarios/lessons'
+import { addTrainerPopup } from '../training-scenarios/trainerPopups'
+import { areWrongCommandChecksOn, getRefusedCommand, getWrongCommand, isLookingCommand } from '../training-scenarios/wrongCommand'
+import type { WrongCommand } from '../training-scenarios/wrongCommand'
 import type { OccSessionState } from '../types'
 import { updateAssessmentMetrics } from './assessment'
 import {
@@ -19,7 +26,6 @@ import {
   applySignalRoute,
   applySignalRouteFleet,
   applyTrainHold,
-  completeManualRoute,
   confirmDeparture,
   confirmDoorCommand,
   confirmItama,
@@ -43,10 +49,12 @@ import {
   showNotice,
   recordTrainingAidUse,
 } from './monitorCommands'
-import { isRunActive } from './runGuards'
-import { applySimPatch } from './simPatch'
+import { pauseIfLineMapLost } from './lineMapLost'
+import { checkRunPhaseGuard, isRunActive } from './runGuards'
+import { keepRunPhase } from './runState'
+import { finishSessionChange } from './stamps'
+import { applySimPatch, keepOneTrainPerBlock } from './simPatch'
 import {
-  assignLaunchTrain,
   confirmTask,
   isScenarioDuration,
   isTrainingMode,
@@ -56,6 +64,7 @@ import {
   resetSession,
   setScenarioState,
   setTrainingAids,
+  startScenario,
 } from './trainerCommands'
 import type {
   SessionActor,
@@ -63,14 +72,14 @@ import type {
   SessionCommandContext,
   SessionCommandResult,
   SessionCommandType,
-  SimScenarioEvent,
 } from './types'
 
 // The one place a session changes. The server runs it for every request; a
 // browser runs the same code to show its own action before the server's answer.
+// Nothing here reads a clock: the server's instant comes in the context.
 
 const TRAINER_COMMANDS = new Set<SessionCommandType>([
-  'ASSIGN_LAUNCH_TRAIN',
+  'START_SCENARIO',
   'ASSIGN_TRAINEE',
   'CONFIRM_TASK',
   'LOAD_SCENARIO',
@@ -84,7 +93,6 @@ const TRAIN_COMMANDS = new Set<SessionCommandType>([
   'ARRIVAL_DESTINATION',
   'ITAMA_ACK',
   'ITAMA_CONFIRM',
-  'MANUAL_ROUTE_COMPLETED',
   'OPEN_TRAIN_VIEW',
   'PTI_INITIALISATION',
   'SCADA_TRAIN_COMMAND',
@@ -129,8 +137,8 @@ export function validateSessionCommand(command: unknown): string | null {
       if (!TIMETABLE_NAMES.has(String(value.timetableName))) return 'Unknown timetable.'
       if (!isScenarioDuration(value.duration)) return 'Time target must be mm:ss.'
       return null
-    case 'ASSIGN_LAUNCH_TRAIN':
-      return isText(value.trainId) ? null : 'Expected a train.'
+    case 'START_SCENARIO':
+      return null
     case 'SET_SCENARIO_STATE':
       return ['PAUSE', 'RESUME', 'COMPLETE'].includes(String(value.state)) ? null : 'Unknown scenario state.'
     case 'CONFIRM_TASK':
@@ -140,7 +148,7 @@ export function validateSessionCommand(command: unknown): string | null {
     case 'RESET_SESSION':
       return isTrainingMode(value.trainingMode) && TIMETABLE_NAMES.has(String(value.timetableName)) ? null : 'Unknown mode or timetable.'
     case 'SET_TRAINING_AIDS':
-      return typeof value.enabled === 'boolean' ? null : 'Expected aids on or off.'
+      return typeof value.enabled === 'boolean' ? null : 'Expected tips on or off.'
     case 'TRAINEE_JOIN':
       return typeof value.code === 'string' ? null : 'Expected a session code.'
     case 'TRAINEE_LEAVE':
@@ -189,11 +197,7 @@ export function validateSessionCommand(command: unknown): string | null {
         ? null
         : 'Expected a train and destination.'
     case 'TRAIN_DEPARTURE':
-      return isText(value.trainId) && isText(value.routeLabel) ? null : 'Expected a train and route.'
-    case 'MANUAL_ROUTE_COMPLETED':
-      return isText(value.trainId) && isText(value.routeLabel) && typeof value.depotLeg === 'boolean' && typeof value.launchHandoff === 'boolean'
-        ? null
-        : 'Expected a train and route.'
+      return isText(value.trainId) ? null : 'Expected a train.'
     case 'SHOW_NOTICE':
       return typeof value.text === 'string' && ['info', 'success', 'warning'].includes(String(value.tone)) ? null : 'Expected a notice.'
     case 'SET_TIMETABLE_VIEW':
@@ -204,45 +208,16 @@ export function validateSessionCommand(command: unknown): string | null {
     case 'TIMETABLE_TRIP_ACTION':
       return isText(value.trainId) && typeof value.sched === 'string' && isTimetableTripAction(value.action) ? null : 'Expected a trip action.'
     case 'USE_TRAINING_AID':
-      return TRAINING_AIDS.includes(value.aid as TrainingAid) ? null : 'Unknown training aid.'
+      return TRAINING_AIDS.includes(value.aid as TrainingAid) ? null : 'Unknown tip.'
     case 'LOG_CALL':
       return value.request && typeof value.request === 'object' && isText((value.request as { messageId?: unknown }).messageId)
         ? null
         : 'Expected a call.'
     case 'SIM_UPDATE':
-      return value.patch && typeof value.patch === 'object' && (value.events === undefined || Array.isArray(value.events))
-        ? null
-        : 'Expected a simulation patch.'
+      return value.patch && typeof value.patch === 'object' ? null : 'Expected a simulation patch.'
     default:
       return `Unknown command: ${String(value.type)}`
   }
-}
-
-function isTimetablePlanEvent(event: SimScenarioEvent) {
-  return Boolean(event?.plan && typeof event.plan.trainId === 'string' && Array.isArray(event.plan.steps))
-}
-
-// Launch progress while the timetable runs the scenario train. Each event only
-// counts if the patched train really is on that step.
-function applySimScenarioEvents(session: OccSessionState, events: readonly SimScenarioEvent[] = []) {
-  const targetTrainId = session.activeScenario.targetTrainId
-
-  return events.reduce((current, event) => {
-    if (!isTimetablePlanEvent(event) || event.plan.trainId !== targetTrainId) {
-      return current
-    }
-
-    if (event.type === 'TIMETABLE_COMPLETE') {
-      return applyTrainingScenarioTimetableCompletion(current, event.plan)
-    }
-
-    const train = current.trains.find((item) => item.id === event.plan.trainId)
-    const step = event.plan.steps[event.stepIndex]
-
-    return step && train?.occupancySegmentId === step.segmentId
-      ? applyTrainingScenarioTimetableStep(current, event.plan, event.stepIndex)
-      : current
-  }, session)
 }
 
 // New evidence rows record who sent the command, and whether trainer or trainee.
@@ -276,7 +251,7 @@ const UNRECORDED_REFUSALS = new Set<SessionCommandType>([
 // Live feed and Wrong count, the report and History all see it. A refusal
 // that already added its own "rejected" row is not recorded twice.
 function recordRefusal(before: OccSessionState, command: SessionCommand, result: SessionCommandResult, actor: SessionActor): SessionCommandResult {
-  if (result.accepted || !result.reason || !isRunActive(before) || UNRECORDED_REFUSALS.has(command.type)) {
+  if (result.accepted || !result.reason || result.unsupported || !isRunActive(before) || UNRECORDED_REFUSALS.has(command.type)) {
     return result
   }
 
@@ -297,30 +272,30 @@ function recordRefusal(before: OccSessionState, command: SessionCommand, result:
   }
 }
 
-function runCommand(session: OccSessionState, command: SessionCommand, context: SessionCommandContext): SessionCommandResult {
+function runCommand(session: OccSessionState, command: SessionCommand, context: SessionCommandContext, now: number): SessionCommandResult {
   switch (command.type) {
     case 'LOAD_SCENARIO':
-      return loadScenario(session, command)
-    case 'ASSIGN_LAUNCH_TRAIN':
-      return assignLaunchTrain(session, command.trainId)
+      return loadScenario(session, command, now)
+    case 'START_SCENARIO':
+      return startScenario(session, now)
     case 'SET_SCENARIO_STATE':
-      return setScenarioState(session, command.state)
+      return setScenarioState(session, command.state, now)
     case 'CONFIRM_TASK':
-      return confirmTask(session, command.taskId, command.label)
+      return confirmTask(session, command.taskId)
     case 'RESET_SCENARIO':
-      return resetScenario(session)
+      return resetScenario(session, now)
     case 'RESET_SESSION':
-      return resetSession(session, command.trainingMode, command.timetableName)
+      return resetSession(session, command.trainingMode, command.timetableName, now)
     case 'SET_TRAINING_AIDS':
       return setTrainingAids(session, command.enabled)
     case 'TRAINEE_JOIN':
-      return joinTrainee(session, command.code, context.actor)
+      return joinTrainee(session, command.code, context.actor, now)
     case 'TRAINEE_LEAVE':
       return leaveTrainee(session, command.traineeId, context.actor)
     case 'ASSIGN_TRAINEE':
-      return addTrainee(session, { id: command.traineeId, name: command.name }, 'assigned to this exercise by the trainer.')
+      return addTrainee(session, { id: command.traineeId, name: command.name }, 'assigned to this exercise by the trainer.', now)
     case 'ACK_ALARMS':
-      return acknowledgeAlarms(session, command.rowKeys, command.keepRedTone)
+      return acknowledgeAlarms(session, command.rowKeys, command.keepRedTone, now)
     case 'SELECT_TRAIN':
       return selectTrain(session, command.trainId, command.view, command.page)
     case 'OPEN_TRAIN_VIEW':
@@ -330,13 +305,13 @@ function runCommand(session: OccSessionState, command: SessionCommand, context: 
     case 'ITAMA_ACK':
       return acknowledgeItama(session, command.trainId)
     case 'TRAIN_READINESS':
-      return confirmReadiness(session, command.trainId, command.command)
+      return confirmReadiness(session, command.trainId, command.command, now)
     case 'TRAIN_DOOR_COMMAND':
-      return confirmDoorCommand(session, command.trainId, command.command)
+      return confirmDoorCommand(session, command.trainId, command.command, now)
     case 'TRAIN_HOLD':
-      return applyTrainHold(session, command.trainId, command.detail)
+      return applyTrainHold(session, command.trainId, command.detail, now)
     case 'SCADA_TRAIN_COMMAND':
-      return applyStationPanelCommand(session, command)
+      return applyStationPanelCommand(session, command, now)
     case 'SIGNAL_ROUTE':
       return applySignalRoute(session, command.signalLabel, command.routeLabel, command.set)
     case 'SIGNAL_ROUTE_FLEET':
@@ -350,9 +325,7 @@ function runCommand(session: OccSessionState, command: SessionCommand, context: 
     case 'ARRIVAL_DESTINATION':
       return setArrivalDestination(session, command)
     case 'TRAIN_DEPARTURE':
-      return confirmDeparture(session, command.trainId, command.routeLabel)
-    case 'MANUAL_ROUTE_COMPLETED':
-      return completeManualRoute(session, command)
+      return confirmDeparture(session, command.trainId, now)
     case 'SHOW_NOTICE':
       return showNotice(session, { text: command.text, tone: command.tone })
     case 'SET_TIMETABLE_VIEW':
@@ -364,10 +337,84 @@ function runCommand(session: OccSessionState, command: SessionCommand, context: 
     case 'LOG_CALL':
       return logCall(session, command.request)
     case 'SIM_UPDATE':
-      return { accepted: true, session: applySimScenarioEvents(applySimPatch(session, command.patch), command.events) }
+      // Timetable traffic moves only while the clock runs, never a train
+      // the server runs, and never onto a block another train holds.
+      return session.timetableClock.mode === 'HELD'
+        ? { accepted: false, reason: 'The clock is held.', session }
+        : { accepted: true, session: keepOneTrainPerBlock(session, applySimPatch(session, command.patch, getServerControlledTrainIds(session))) }
     default:
       return { accepted: false, reason: 'Unknown command.', session }
   }
+}
+
+// A refused command of the trainee in a lesson is a wrong command (the ones
+// that only look are not). Assessment: the lesson ends as a Fail at once, with
+// the reason. Practice: the lesson goes on and the trainer gets a short note.
+function judgeWrongCommand(
+  before: OccSessionState,
+  command: SessionCommand,
+  result: SessionCommandResult,
+  named: WrongCommand | null,
+  now: number,
+): SessionCommandResult {
+  if (result.accepted || !result.reason || result.unsupported || isLookingCommand(command)) {
+    return result
+  }
+
+  const wrong = named ?? getRefusedCommand(command, result.reason)
+
+  if (before.trainingMode === 'ASSESSMENT') {
+    return {
+      ...result,
+      reason: wrong.failText,
+      session: failLesson(result.session, now, { reason: 'WRONG_COMMAND', text: wrong.failText }),
+    }
+  }
+
+  return { ...result, session: addTrainerPopup(result.session, wrong.note) }
+}
+
+// Commands that move the run's phase (runState.ts). After any other command
+// the phase, timings, clock and result are put back as they were.
+const RUN_PHASE_COMMANDS = new Set<SessionCommandType>([
+  'LOAD_SCENARIO',
+  'RESET_SCENARIO',
+  'RESET_SESSION',
+  'SET_SCENARIO_STATE',
+  'START_SCENARIO',
+])
+
+// The server's change is finished: new rows are stamped with the server's
+// instant and lesson time, the ledger takes them in, the assessment record
+// is brought up to date.
+export function finishServerChange(before: OccSessionState, updated: OccSessionState, now: number, actor?: SessionActor): OccSessionState {
+  const finalized = finalizeSessionUpdate(updated)
+  // Who did it goes on the new rows first, so the ledger counts only the
+  // trainee's refusals as Wrong, as the report does.
+  const tagged = actor ? { ...finalized, evidenceLog: tagNewEvidence(before.evidenceLog, finalized.evidenceLog, actor) } : finalized
+  const finished = finishSessionChange(before, tagged, { actor, now })
+
+  return {
+    ...finished,
+    assessmentMetrics: updateAssessmentMetrics(before, finished, new Date(now).toISOString()),
+    updatedAt: now,
+  }
+}
+
+// The run at the server instant `now`: commanded moves step on, a timed
+// lesson's trains appear and a missed deadline ends the run. The server runs
+// it four times a second and before each command. Unchanged when nothing is due.
+export function tickSessionClock(session: OccSessionState, now = serverNowMs()): OccSessionState {
+  // A lesson whose trainee's Line Map is lost is paused before anything else.
+  const paused = pauseIfLineMapLost(session, now)
+
+  if (paused !== session) {
+    return finishServerChange(session, paused, now)
+  }
+
+  const updated = advanceTrainingScenarioClock(session, now)
+
+  return updated === session ? session : finishServerChange(session, updated, now)
 }
 
 export function applySessionCommand(
@@ -375,6 +422,7 @@ export function applySessionCommand(
   command: SessionCommand,
   context: SessionCommandContext,
 ): SessionCommandResult {
+  const now = context.now ?? serverNowMs()
   const invalid = validateSessionCommand(command)
 
   if (invalid) {
@@ -392,23 +440,34 @@ export function applySessionCommand(
     return { accepted: false, reason: `Unknown train ${commandTrainId}.`, session }
   }
 
-  const result = recordRefusal(session, command, runCommand(session, command, context), context.actor)
+  // The run's phase guard (runGuards.ts): answered to the sender, never a
+  // wrong action.
+  const phaseRefusal = checkRunPhaseGuard(session, command, context.actor)
+
+  if (phaseRefusal) {
+    return { accepted: false, reason: phaseRefusal, session }
+  }
+
+  // A lesson's wrong command (wrongCommand.ts): refused before it runs, so
+  // nothing changes. Practice tips the trainee; Assessment ends the lesson.
+  const isLessonRun = areWrongCommandChecksOn() && session.scenarioMode === 'RUNNING' && context.actor.role === 'trainee'
+    && session.trainingMode !== 'PLAYER' && (Boolean(getLessonPlan(session.activeScenario.id)) || isDoorFaultLesson(session))
+  const wrong = isLessonRun ? getWrongCommand(session, command) : null
+  const ran = wrong
+    ? { accepted: false, reason: session.trainingMode === 'ASSESSMENT' ? wrong.failText : wrong.tip, session }
+    : runCommand(session, command, context, now)
+  const kept = RUN_PHASE_COMMANDS.has(command.type) ? ran : { ...ran, session: keepRunPhase(session, ran.session) }
+  const recorded = recordRefusal(session, command, kept, context.actor)
+  const result = isLessonRun ? judgeWrongCommand(session, command, recorded, wrong, now) : recorded
   // Train Launch / Withdrawal: the procedure steps this command (or the state it left) completes.
-  const updated = result.accepted ? applyTrainingScenarioProcedure(result.session, { command }) : result.session
+  // Nothing is recorded after the run has ended.
+  const updated = result.accepted && result.session.scenarioMode !== 'COMPLETE'
+    ? applyTrainingScenarioProcedure(result.session, { command })
+    : result.session
 
   if (updated === session) {
     return result
   }
 
-  const finalized = finalizeSessionUpdate(updated)
-
-  return {
-    ...result,
-    session: {
-      ...finalized,
-      evidenceLog: tagNewEvidence(session.evidenceLog, finalized.evidenceLog, context.actor),
-      assessmentMetrics: updateAssessmentMetrics(session, finalized),
-      updatedAt: Date.now(),
-    },
-  }
+  return { ...result, session: finishServerChange(session, updated, now, context.actor) }
 }

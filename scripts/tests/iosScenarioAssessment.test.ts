@@ -11,7 +11,6 @@ import { createTrainingScenarioStartSession } from '../../src/trainingScenarios'
   assert.ok(rows.length > 0)
   assert.equal(rows[0].owner, 'Traffic Controller')
   assert.equal(rows[0].statusLabel, 'Open')
-  assert.equal(rows[0].scoreContribution, 0)
   assert.equal(rows.some((row) => row.completionSource === 'Live monitor'), true)
   assert.equal(rows.some((row) => row.owner === 'Station Manager'), false)
   assert.equal(rows.some((row) => row.owner === 'Engineer'), false)
@@ -24,12 +23,13 @@ import { createTrainingScenarioStartSession } from '../../src/trainingScenarios'
   assert.deepEqual(rows.map((row) => row.complete), rows.map(() => false))
   assert.equal(rows.some((row) => row.owner === 'Station Manager'), false)
   assert.equal(rows.some((row) => row.owner === 'Engineer'), false)
-  assert.equal(rows.filter((row) => row.owner === 'Traffic Controller').length, 13)
-  assert.equal(rows.filter((row) => row.owner === 'Instructor').length, 2)
-  assert.equal(rows.filter((row) => row.completionSource === 'Live monitor').length, 14)
+  // 313, 316, 319: 13 steps each, and the trainer's review.
+  assert.equal(rows.filter((row) => row.owner === 'Traffic Controller').length, 39)
+  assert.equal(rows.filter((row) => row.owner === 'Instructor').length, 1)
+  assert.equal(rows.filter((row) => row.completionSource === 'Live monitor').length, 39)
   assert.equal(rows.filter((row) => row.completionSource === 'Instructor review').length, 1)
   assert.equal(rows.find((row) => row.id === 'review-launch-outcome')?.validationMode, 'instructor-review')
-  assert.match(rows.find((row) => row.id === 'launch-set-r655')?.completionRule ?? '', /live OCC event/)
+  assert.match(rows.find((row) => row.id === 'launch-set-r655-316')?.completionRule ?? '', /live OCC event/)
 }
 
 {
@@ -41,7 +41,7 @@ import { createTrainingScenarioStartSession } from '../../src/trainingScenarios'
     ],
   }
   const rows = getScenarioAssessmentRows(session)
-  const destinationRow = rows.find((row) => row.id === 'withdrawal-issue-times')
+  const destinationRow = rows.find((row) => row.id === 'withdrawal-issue-times-336')
 
   assert.equal(destinationRow?.evidenceCount, 1)
   assert.equal(destinationRow?.latestEvidence?.action, 'Set arrival time')

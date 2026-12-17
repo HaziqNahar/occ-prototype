@@ -29,15 +29,18 @@ type InspectorCommandRowProps = {
   children?: ReactNode
   disabled?: boolean
   label: string
+  // Why a disabled command does nothing (shown on hover).
+  title?: string
 }
 
 export function InspectorCommandRow({
   children,
   disabled = false,
   label,
+  title,
 }: InspectorCommandRowProps) {
   return (
-    <div className={`train-inspector-command-row ${disabled ? 'is-disabled' : ''}`}>
+    <div className={`train-inspector-command-row ${disabled ? 'is-disabled' : ''}`} title={title}>
       <span>{label}</span>
       {children ? <div>{children}</div> : <div />}
     </div>
@@ -168,6 +171,7 @@ export function TrainInspectorScrollbar({
 }
 
 type ScadaDropdownProps = {
+  disabled?: boolean
   id: string
   onChange: (value: string) => void
   options: readonly string[]
@@ -175,6 +179,7 @@ type ScadaDropdownProps = {
 }
 
 export function ScadaDropdown({
+  disabled = false,
   id,
   onChange,
   options,
@@ -188,7 +193,8 @@ export function ScadaDropdown({
   const scrollMax = Math.max(0, options.length - visibleRows)
   const clampedScrollIndex = Math.max(0, Math.min(scrollIndex, scrollMax))
   const visibleOptions = options.slice(clampedScrollIndex, clampedScrollIndex + visibleRows)
-  const thumbHeight = Math.max(28, Math.round((visibleRows / options.length) * scrollTrackHeight))
+  // A list shorter than the box fills the track (the thumb never runs past it).
+  const thumbHeight = Math.min(scrollTrackHeight, Math.max(28, Math.round((visibleRows / options.length) * scrollTrackHeight)))
   const thumbTop = scrollMax > 0 ? Math.round((clampedScrollIndex / scrollMax) * (scrollTrackHeight - thumbHeight)) : 0
 
   const setScroll = (nextIndex: number) => {
@@ -238,6 +244,7 @@ export function ScadaDropdown({
         aria-expanded={open}
         aria-haspopup="listbox"
         className="arrival-time-dialog__control arrival-time-dialog__station-trigger train-inspector-dropdown__trigger"
+        disabled={disabled}
         id={id}
         onClick={() => setOpen((current) => !current)}
         type="button"
@@ -245,7 +252,7 @@ export function ScadaDropdown({
         <span>{value}</span>
         <i aria-hidden="true" />
       </button>
-      {open ? (
+      {open && !disabled ? (
         <div
           className="arrival-time-dialog__station-list train-inspector-dropdown__list"
           onWheel={(event) => {

@@ -4,7 +4,6 @@ import { getDefinedSignalRoutesByLabels } from './routeDefinitions'
 import { getSignalRouteCommandMarkerSegmentIds } from './scadaRouteState'
 import type { TimetablePlaybackPlan } from './timetablePlayback'
 import { upsertTimetablePlaybackTrain } from './timetablePlayback'
-import { getSignalRouteSegmentIds } from './lineMapRoutePaths'
 import {
   getClosestTrainRoutePointIndex,
   getVisibleTrainRoutePointIndex,
@@ -19,9 +18,6 @@ import {
   getTrainRouteStepIndexFromLineMap,
   updateTrainRouteStepState,
 } from './trainRoutePlaybackState'
-import {
-  withLineMapRailStateOwnership,
-} from './lineMapRailStateAuthority'
 import {
   clearLineMapRouteSegmentState,
 } from './lineMapRouteSegmentState'
@@ -94,28 +90,12 @@ export function createManualTrainRoutePlan({
   }
 }
 
-export function clearManualTrainRouteSegmentOverrides(
-  currentRouteSegments: LineMapRuntimeState['routeSegments'],
-  authority: AllowedTrainMovementAuthority,
-) {
-  const next = { ...currentRouteSegments }
-
-  authority.movementRouteSteps.forEach((step) => {
-    clearLineMapRouteSegmentState(next, step.segmentId)
-  })
-
-  getManualTrainRouteOverrideSegmentIds(authority).forEach((segmentId) => {
-    clearLineMapRouteSegmentState(next, segmentId)
-  })
-
-  return withLineMapRailStateOwnership(next)
-}
-
 export function applyManualTrainRouteStepState<T extends TrainMovementSessionState>(
   current: T,
   trainId: string,
   authority: AllowedTrainMovementAuthority,
   stepIndex: number,
+  grants?: Readonly<Record<string, number>>,
 ): T {
   const lastStepIndex = authority.movementRouteSteps.length - 1
   const boundedStepIndex = Math.min(Math.max(0, stepIndex), lastStepIndex)
@@ -139,12 +119,13 @@ export function applyManualTrainRouteStepState<T extends TrainMovementSessionSta
     trainId,
     authority.stateRouteSteps,
     authority.getStateRouteStepIndex(boundedStepIndex),
+    boundedStepIndex >= lastStepIndex,
   )
 
   return {
     ...current,
     lineMap: boundedStepIndex >= lastStepIndex
-      ? normaliseManualTrainRoutes(lineMap, authority, current.routeFleetStatuses)
+      ? normaliseManualTrainRoutes(lineMap, authority, current.routeFleetStatuses, trainId, grants)
       : lineMap,
     selectedTrainId: trainId,
     trains: hasTrain
@@ -167,7 +148,7 @@ export function applyTimetablePlaybackStepState<T extends TrainMovementSessionSt
     ...current,
     lineMap: routePlaybackComplete
       ? completeTrainRoutePlaybackState(current.lineMap, plan.trainId, plan.routeSteps)
-      : updateTrainRouteStepState(current.lineMap, plan.trainId, plan.routeSteps, stepIndex),
+      : updateTrainRouteStepState(current.lineMap, plan.trainId, plan.routeSteps, stepIndex, isStationStopped),
     // Background timetable traffic must not take over the trainee's train selection.
     selectedTrainId: current.selectedTrainId,
     trains: upsertTimetablePlaybackTrain(current.trains, plan, step, stepIndex, lastStepIndex, isStationStopped),
@@ -225,17 +206,39 @@ function normaliseManualTrainRoutes(
   lineMap: LineMapRuntimeState,
   authority: AllowedTrainMovementAuthority,
   routeFleetStatuses: Record<string, RouteFleetStatus> | undefined,
+  trainId: string,
+  grants: Readonly<Record<string, number>> | undefined,
 ): LineMapRuntimeState {
-  return { ...lineMap, routeSegments: clearNormalisedManualTrainRouteStates(lineMap.routeSegments, authority, routeFleetStatuses) }
+  return { ...lineMap, routeSegments: clearNormalisedManualTrainRouteStates(lineMap.routeSegments, authority, routeFleetStatuses, trainId, grants) }
 }
 
-// The same normalisation for the Line Map's own route overrides (Define Route →
-// Set shows there at once). Without it the override shows through once the
-// session clears the route, so the route still reads Set and its lamp stays WHITE.
+// The route grants a move departs on: each route marker of its path held by
+// the train (or set for no train), with the instant it was set. Arrival normalises these grants
+// only, so a route set again meanwhile (the same label for the next train, or
+// for this train) is a newer grant and stays.
+export function getManualTrainRouteGrants(
+  routeSegments: LineMapRuntimeState['routeSegments'],
+  authority: Pick<AllowedTrainMovementAuthority, 'routeLabels'>,
+  trainId: string,
+): Record<string, number> {
+  return Object.fromEntries(getDefinedSignalRoutesByLabels(authority.routeLabels)
+    .flatMap((route) => getSignalRouteCommandMarkerSegmentIds(route))
+    .flatMap((segmentId) => {
+      const state = routeSegments[segmentId]
+
+      return state && isOwnRouteGrant(state, trainId) && state.status === 'SET' ? [[segmentId, state.updatedAt]] : []
+    }))
+}
+
+// Clears the arriving train's own route grants (and a route set for no train
+// that is not Fleet): a marker held by another train, or set after this move
+// departed, is a newer grant and is kept.
 export function clearNormalisedManualTrainRouteStates(
   currentRouteSegments: LineMapRuntimeState['routeSegments'],
   authority: AllowedTrainMovementAuthority,
   routeFleetStatuses: Record<string, RouteFleetStatus> | undefined,
+  trainId: string,
+  grants?: Readonly<Record<string, number>>,
 ): LineMapRuntimeState['routeSegments'] {
   const routeSegments = { ...currentRouteSegments }
 
@@ -243,6 +246,12 @@ export function clearNormalisedManualTrainRouteStates(
     .filter((route) => routeFleetStatuses?.[route.routeLabel] !== 'Fleet')
     .forEach((route) => {
       getSignalRouteCommandMarkerSegmentIds(route).forEach((segmentId) => {
+        const state = routeSegments[segmentId]
+
+        if (!state || !isOwnRouteGrant(state, trainId) || (grants && grants[segmentId] !== state.updatedAt)) {
+          return
+        }
+
         clearLineMapRouteSegmentState(routeSegments, segmentId)
       })
     })
@@ -250,6 +259,6 @@ export function clearNormalisedManualTrainRouteStates(
   return routeSegments
 }
 
-function getManualTrainRouteOverrideSegmentIds(authority: AllowedTrainMovementAuthority) {
-  return getSignalRouteSegmentIds(authority.routeLabels)
+function isOwnRouteGrant(state: LineMapRuntimeState['routeSegments'][string], trainId: string) {
+  return state.trainId === trainId || state.trainId === ''
 }

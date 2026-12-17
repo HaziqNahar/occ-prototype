@@ -1,0 +1,143 @@
+/* Wave 2: the server's lesson clock on the screens. */
+
+/* The footer clock's slot on the trainee monitors: kept, empty (Haziq, 11 Dec). */
+.scada-dom-clock.scada-dom-clock--hidden {
+  visibility: hidden;
+}
+
+/* The overlay over a trainee monitor (MonitorLock.tsx) in every state but a
+   running lesson: a semi-transparent dark layer that takes every click, the
+   SCADA still recognisable under it, and one centred message. No card,
+   shadow, gradient, blur or animation. Above the coach panel, below the
+   update banner. */
+.monitor-lock {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background: color-mix(in srgb, var(--control-bg) 72%, transparent);
+  color: var(--ink);
+  font-family: "Segoe UI", Arial, sans-serif;
+  text-align: center;
+  cursor: default;
+}
+
+.monitor-lock-message {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  max-width: 760px;
+}
+
+.monitor-lock-heading {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.monitor-lock-meta {
+  margin: 0 0 16px;
+  color: var(--muted);
+  font-size: 18px;
+}
+
+.monitor-lock-text {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.monitor-lock-result {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 700;
+}
+
+.monitor-lock-detail {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.4;
+}
+
+.monitor-lock-connection {
+  margin: 16px 0 0;
+  color: var(--muted);
+  font-size: 16px;
+}
+
+.monitor-lock-link {
+  margin-top: 8px;
+  color: var(--ink);
+  font-size: 16px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* The slim banner a lost Line Map gets on the other monitors (no overlay). */
+.monitor-lock-banner {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 32px);
+  padding: 6px 18px;
+  border: 2px solid currentColor;
+  border-top: 0;
+  border-radius: 0 0 6px 6px;
+  background: #0f172a;
+  color: #f8fafc;
+  font: 700 16px/1.3 Arial, Helvetica, sans-serif;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+/* The coach's deadline line in a timed lesson (Practice, Tips on). */
+.training-coach-deadline {
+  margin: 0;
+  border-top: 1px solid rgba(245, 158, 11, 0.35);
+  padding: 4px 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Progress chart: a failed run is a red square, the third legend entry. */
+.score-trend-dot.is-fail {
+  fill: #ef4444;
+}
+
+.score-trend-legend i.is-fail {
+  background: #ef4444;
+}
+
+/* A lost Line Map, noted on the other monitors: the same slim banner, no
+   lock, input stays. */
+.monitor-lock-banner.is-link-note {
+  position: fixed;
+  z-index: 9500;
+  color: #fbbf24;
+}
+
+/* A timed lesson's run card carries Lesson time and Next: the controls take
+   their own row so nothing is squeezed or runs off the card. */
+.tc-run.trainer-console-status.has-lesson {
+  grid-template-columns: minmax(260px, 1fr) auto;
+}
+
+.tc-run.has-lesson .trainer-console-controls {
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+}
+
+@media (max-width: 900px) {
+  .tc-run.trainer-console-status.has-lesson {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

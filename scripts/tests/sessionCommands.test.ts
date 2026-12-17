@@ -1,4 +1,10 @@
 import assert from 'node:assert/strict'
+import { setLessonStartTrafficForTests } from '../../src/session-commands/trainerCommands'
+
+// Server-only lesson runs: no Line Map moves timetable traffic, so lessons load onto an empty line.
+setLessonStartTrafficForTests(false)
+import { getOccSecondsOfDay, serverNowMs } from '../../src/serverTime'
+import { getTimetableClockSeconds } from '../../src/timetableClockState'
 import { applySessionCommand } from '../../src/session-commands/applySessionCommand'
 import { applySessionDelta, createSessionDelta } from '../../src/session-commands/sessionDelta'
 import { applySimPatch, createSimPatch } from '../../src/session-commands/simPatch'
@@ -8,9 +14,13 @@ import type { TimetablePlaybackPlan } from '../../src/screens/line-map/timetable
 import { createManualTrainRoutePlan } from '../../src/screens/line-map/trainMovementState'
 import { createInitialSession } from '../../src/sessionState'
 import { getStepHint } from '../../src/training-scenarios/hints'
-import { getEligibleLaunchScenarioTargetOptions } from '../../src/training-scenarios/targetSelection'
+import { hms, startRun, tickTo } from './support/lesson'
 import { findTrainingScenarioDefinition, getTrainingScenarioDefinition, scoreTrainingScenario } from '../../src/trainingScenarios'
 import type { OccSessionState } from '../../src/types'
+import { setWrongCommandChecksForTests } from '../../src/training-scenarios/wrongCommand'
+
+// This test runs a lesson's commands in any order: the wrong-command rule is off.
+setWrongCommandChecksForTests(false)
 
 const trainer: SessionActor = { name: 'Trainer', role: 'trainer' }
 const trainee: SessionActor = { id: 'alex.tan@trainee.local', name: 'Alex Tan', role: 'trainee' }
@@ -66,6 +76,22 @@ function apply(session: OccSessionState, actor: SessionActor, command: SessionCo
     type: 'LOAD_SCENARIO',
   })
 
+  // Loaded, not started: the run and its clock wait for the trainer's Start.
+  assert.equal(session.scenarioMode, 'READY')
+  assert.equal(session.sessionMeta.startedAt, undefined)
+  assert.equal(run(session, trainer, { state: 'PAUSE', type: 'SET_SCENARIO_STATE' }).reason, 'Press Start first.')
+  assert.equal(run(session, trainer, { state: 'COMPLETE', type: 'SET_SCENARIO_STATE' }).accepted, false)
+  assert.equal(run(session, trainee, { type: 'START_SCENARIO' }).accepted, false, 'only a trainer starts')
+  session = apply(session, trainer, { type: 'START_SCENARIO' })
+  assert.equal(session.scenarioMode, 'RUNNING')
+  assert.ok(session.sessionMeta.startedAt)
+  // A fault scenario runs on the timetable from the time of day it started,
+  // at real speed, on a clock the run owns (so Pause holds it).
+  assert.equal(session.timetableClock.mode, 'PLAYBACK')
+  assert.equal(session.timetableClock.playbackSpeed, 1)
+  assert.ok(Math.abs(getTimetableClockSeconds(session.timetableClock, serverNowMs()) - getOccSecondsOfDay(serverNowMs())) < 2, 'from the time of day')
+  assert.equal(run(session, trainer, { type: 'START_SCENARIO' }).accepted, false, 'started once')
+
   assert.equal(session.activeScenario.id, 'psd-fault-obstructed')
   assert.equal(session.activeScenario.targetTrainId, '345')
   assert.equal(session.activeScenario.duration, '06:00')
@@ -109,7 +135,6 @@ function apply(session: OccSessionState, actor: SessionActor, command: SessionCo
   const score = scoreTrainingScenario(session)
 
   assert.equal(score.result, 'PASS')
-  assert.equal(session.assessmentMetrics.score, score.score, 'the stored score is the definition-based score')
   assert.equal(session.assessmentMetrics.result, 'PASS')
   assert.ok(session.assessmentMetrics.completedAt)
 
@@ -168,54 +193,53 @@ function apply(session: OccSessionState, actor: SessionActor, command: SessionCo
   assert.equal(cleared.trains.find((item) => item.id === '306')?.occupancySegmentId, undefined)
 }
 
-// Launch progress from the timetable only counts when the train is on that step.
+// A launch lesson train is launched by hand: the timetable running it (after
+// it is handed over at SKG NB) scores nothing.
 {
   let session = apply(createInitialSession(), trainer, {
     duration: '08:00',
-    incident: 'Train launch',
+    incident: 'AM peak',
     kind: 'TRAIN_LAUNCH',
     timetableName: createInitialSession().timetableName,
     trainingMode: 'PRACTICE',
     type: 'LOAD_SCENARIO',
   })
 
-  session = apply(session, trainer, { trainId: '306', type: 'ASSIGN_LAUNCH_TRAIN' })
+  session = tickTo(startRun(session), hms(7, 1))
 
   const plan = {
     routeLabel: 'Route R655_617',
     stationRouteId: 'timetable-skg-to-pgl-upper-mainline',
     steps: [{ point: { x: 1, y: 1 }, segmentId: 'rail-999' }, { point: { x: 2, y: 1 }, segmentId: 'rail-998' }],
-    trainId: '306',
+    trainId: '313',
     to: 'PGL',
   } as unknown as TimetablePlaybackPlan
   const event = { plan, stepIndex: 0, type: 'TIMETABLE_STEP' as const }
-  const elsewhere = apply(session, trainee, { events: [event], patch: {}, type: 'SIM_UPDATE' })
-
-  assert.equal(elsewhere.scenarioTasks.setRoute, false, 'the train is not on rail-999, so nothing is scored')
-
   const onStep = apply(session, trainee, {
     events: [event],
-    patch: { trains: [{ id: '306', occupancySegmentId: 'rail-999', x: 1, y: 1 }] },
+    patch: { trains: [{ id: '313', occupancySegmentId: 'rail-999', x: 1, y: 1 }] },
     type: 'SIM_UPDATE',
   })
 
-  assert.equal(onStep.scenarioTasks.setRoute, true, 'on the step, the launch route is scored')
-  assert.equal(onStep.scenarioTasks.dispatchTrain, true)
+  assert.equal(onStep.scenarioTasks.setRoute, false)
+  assert.equal(onStep.scenarioTasks.dispatchTrain, false)
 }
 
-// A full Train Launch run as the SOP has it: select the train, readiness to
+// A Train Launch run as the SOP has it: select the train, readiness to
 // Mainline service (step 4), PTI (step 5), set R655_617 from S655 (step 9),
 // Arrival and Departure Time (step 10), then the trainer completes.
 {
   let session = apply(createInitialSession(), trainer, {
     duration: '06:00',
-    incident: 'Train launch',
+    incident: 'AM peak',
     kind: 'TRAIN_LAUNCH',
     timetableName: createInitialSession().timetableName,
     trainingMode: 'PRACTICE',
     type: 'LOAD_SCENARIO',
   })
-  const trainId = getEligibleLaunchScenarioTargetOptions(session)[0].trainId
+
+  session = tickTo(startRun(session), hms(7, 1))
+  const trainId = '313'
   const departurePlan = () => createManualTrainRoutePlan({
     arrivalDestinations: { [trainId]: { command: 'SKGN - 0:0:0 - 1 - 0', kind: 'arrival', platformSiding: 'SKGN', station: 'SKG' } },
     lineMap: session.lineMap,
@@ -233,7 +257,7 @@ function apply(session: OccSessionState, actor: SessionActor, command: SessionCo
   assert.equal(!depotMovement.allowed && depotMovement.reason, `Train ${trainId} departure rejected. Train must be Mainline Service or Mainline Off Service before manual movement.`)
 
   session = apply(session, trainee, { command: 'MAINLINE SERVICE', trainId, type: 'TRAIN_READINESS' })
-  session = apply(session, trainee, { scheduleNumber: '1000', trainId, trainNumber: trainId, type: 'PTI_INITIALISATION' })
+  session = apply(session, trainee, { scheduleNumber: '1033', trainId, trainNumber: trainId, type: 'PTI_INITIALISATION' })
 
   // Departure Time is then refused until the route from S655 is set.
   const early = departurePlan()
@@ -243,7 +267,7 @@ function apply(session: OccSessionState, actor: SessionActor, command: SessionCo
   session = apply(session, trainee, { routeLabel: 'Route R655_617', set: true, signalLabel: 'S655', type: 'SIGNAL_ROUTE' })
 
   // The times hint points at the train inspector, not a station panel.
-  const timesTask = getTrainingScenarioDefinition('train-launch').tasks.find((task) => task.id === 'launch-issue-times')!
+  const timesTask = getTrainingScenarioDefinition('train-launch').tasks.find((task) => task.id === 'launch-issue-times-313')!
 
   assert.deepEqual(getStepHint(session, timesTask).how, [
     `Right-click Train ${trainId} → Open inspector... → Control page → Arrival Time (SKG / SKGN) → Apply → Confirm`,
@@ -255,16 +279,24 @@ function apply(session: OccSessionState, actor: SessionActor, command: SessionCo
   const plan = departurePlan()
 
   assert.equal(plan.allowed, true)
-  session = apply(session, trainee, { routeLabel: plan.allowed ? plan.authority.routeLabel : '', trainId, type: 'TRAIN_DEPARTURE' })
-  assert.equal(scoreTrainingScenario(session).taskResults.find((task) => task.id === 'launch-issue-times')?.complete, true)
+  session = apply(session, trainee, { trainId, type: 'TRAIN_DEPARTURE' })
+  assert.ok(session.trains.find((train) => train.id === trainId)?.movement, 'the server runs the move')
+  assert.equal(scoreTrainingScenario(session).taskResults.find((task) => task.id === 'launch-issue-times-313')?.complete, true)
   assert.equal(session.scenarioTasks.dispatchTrain, true, 'the launch train is released to the line map')
 
-  // Steps left open (inspector, routing mode, unfleet, unset...) stop the trainer
-  // completing the run; the full run is in launchWithdrawalProcedure.test.ts.
-  const completeTooSoon = run(session, trainer, { state: 'COMPLETE', type: 'SET_SCENARIO_STATE' })
+  // Complete with steps left open (inspector, routing mode, unfleet, unset...)
+  // ends the run: those steps are Not done and the result is Stopped.
+  // The full run is in launchWithdrawalSteps.test.ts.
+  const completeEarly = run(session, trainer, { state: 'COMPLETE', type: 'SET_SCENARIO_STATE' })
+  const openSteps = completeEarly.session.runLedger.outcome?.openStepIds ?? []
 
-  assert.equal(completeTooSoon.accepted, false)
-  assert.match(completeTooSoon.reason ?? '', /Open train inspector panel/)
+  assert.equal(completeEarly.accepted, true)
+  assert.ok(openSteps.includes('launch-open-inspector-313'), 'the inspector step is Not done')
+  assert.equal(completeEarly.session.runLedger.outcome?.result, 'STOPPED')
+  assert.match(completeEarly.session.evidenceLog[0].detail, /^Ended by the trainer\. Not finished: \d+ steps open\. Next: 316 – Refer to the Train Service/)
+  assert.equal((completeEarly.session.evidenceLog[0].detail.match(/Not finished/g) ?? []).length, 1, 'one line, not the list')
+  assert.equal(completeEarly.session.scenarioNotice.text, 'Lesson ended: Stopped.')
+  assert.equal(completeEarly.session.trains.find((train) => train.id === trainId)?.movement, undefined, 'trains stop')
 }
 
 // Deltas rebuild exactly the server's session in every window.
@@ -278,3 +310,7 @@ function apply(session: OccSessionState, actor: SessionActor, command: SessionCo
   assert.deepEqual(applySessionDelta(before, delta), after)
   assert.equal(createSessionDelta(after, after), undefined)
 }
+
+setWrongCommandChecksForTests(true)
+
+setLessonStartTrafficForTests(true)

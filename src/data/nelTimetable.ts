@@ -103,6 +103,10 @@ const nelTimetableServices: Record<NelTimetableName, readonly NelTimetableServic
   NEL_OTES_Weekday_04: nelOtesWeekday04Services,
 }
 
+export function getNelTimetableServices(timetable: NelTimetableName = DEFAULT_NEL_TIMETABLE_NAME) {
+  return nelTimetableServices[timetable]
+}
+
 function getFocusedNelTimetableServices(options: NelTimetableRowsOptions = {}) {
   const services = nelTimetableServices[options.timetable ?? DEFAULT_NEL_TIMETABLE_NAME]
 
@@ -135,6 +139,59 @@ export function createNelTimetableRows(options: NelTimetableRowsOptions = {}): T
     stationTime: service.stationTime,
     train: service.serviceNo,
   }))
+}
+
+// Monitor 03's Manoeuvre before / after: the trip's note in SBST's timetable,
+// word for word. SBST's PDFs (NEL_OTES_Weekday_03, _04) and the Weekday_04
+// Full List workbook print one note per trip, in the row under Schedule No.;
+// which end of the trip it belongs to is read from the trip itself:
+// - RT1 Ins: every such trip starts at SKG (its first time), from RT1: before.
+// - W'draw: every such trip ends at SKG (its last time; withdrawn there): after.
+// - "@ OTPN", "@ HBF1", "@ HBFC", "@ PGC2": the trip starts at that place
+//   (its first time at OTP, HBFN, PGCS): before.
+// - Last NB, Last SB, OTES END: the end of a service or of the OTES pattern:
+//   after; 1st SB, OTES START and any other note: before.
+// A trip without a note shows none (the monitor's "-").
+const NOTES_AFTER_THE_TRIP: ReadonlySet<string> = new Set(["W'draw", 'Last NB', 'Last SB', 'OTES END'])
+
+export type TimetableManoeuvres = { after: string; before: string }
+
+export function getServiceManoeuvres(notes: readonly string[]): TimetableManoeuvres {
+  return {
+    after: notes.filter((note) => NOTES_AFTER_THE_TRIP.has(note)).join(' '),
+    before: notes.filter((note) => !NOTES_AFTER_THE_TRIP.has(note)).join(' '),
+  }
+}
+
+type TimetableTripKey = Pick<TimetableRow, 'destinationPoint' | 'destinationTime' | 'originPoint' | 'originTime' | 'run' | 'sched' | 'stationPoint' | 'stationTime' | 'train'>
+
+function getTripKey(row: TimetableTripKey) {
+  return [row.run, row.sched, row.train, row.originPoint, row.originTime, row.stationPoint, row.stationTime, row.destinationPoint, row.destinationTime].join('|')
+}
+
+const manoeuvresByTimetable = new Map<NelTimetableName, Map<string, TimetableManoeuvres>>()
+
+// The notes for a timetable row, from the timetable's own data (rows kept in
+// a saved session carry no notes, so they are looked up, not stored).
+export function getTimetableRowManoeuvres(row: TimetableTripKey, timetable: NelTimetableName = DEFAULT_NEL_TIMETABLE_NAME): TimetableManoeuvres {
+  let byKey = manoeuvresByTimetable.get(timetable)
+
+  if (!byKey) {
+    byKey = new Map(nelTimetableServices[timetable].map((service) => [getTripKey({
+      destinationPoint: service.destinationPoint,
+      destinationTime: service.destinationTime,
+      originPoint: service.originPoint,
+      originTime: service.originTime,
+      run: service.run,
+      sched: service.scheduleNo,
+      stationPoint: service.stationPoint,
+      stationTime: service.stationTime,
+      train: service.serviceNo,
+    }), getServiceManoeuvres(service.notes)]))
+    manoeuvresByTimetable.set(timetable, byKey)
+  }
+
+  return byKey.get(getTripKey(row)) ?? { after: '', before: '' }
 }
 
 export function createNelTrainRosterItems(options: NelTimetableRowsOptions = {}): NelTrainRosterItem[] {

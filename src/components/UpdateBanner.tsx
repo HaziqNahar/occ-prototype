@@ -7,6 +7,8 @@ const CHECK_MS = 60_000
 
 function UpdateBanner() {
   const [newer, setNewer] = useState(false)
+  // The host's app and server come from different builds (scripts/build-host.mjs).
+  const [split, setSplit] = useState<{ app: string; server: string } | null>(null)
 
   useEffect(() => {
     if (!import.meta.env.PROD) {
@@ -22,6 +24,14 @@ function UpdateBanner() {
           }
         })
         .catch(() => undefined)
+      void fetch('/api/health', { cache: 'no-store' })
+        .then((response) => (response.ok ? response.json() : null))
+        .then((health: { appBuild?: string | null; build?: string } | null) => {
+          const server = health?.build
+
+          setSplit(server && server !== 'dev' && health?.appBuild !== server ? { app: health?.appBuild ?? 'missing', server } : null)
+        })
+        .catch(() => undefined)
     }
     const timer = window.setInterval(check, CHECK_MS)
 
@@ -29,6 +39,14 @@ function UpdateBanner() {
 
     return () => window.clearInterval(timer)
   }, [])
+
+  if (split) {
+    return (
+      <div className="update-banner" role="alert">
+        <span>App build {split.app} and server build {split.server} differ. Rebuild the host.</span>
+      </div>
+    )
+  }
 
   if (!newer) {
     return null

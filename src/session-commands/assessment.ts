@@ -3,13 +3,14 @@ import { scoreTrainingScenario } from '../training-scenarios/assessment'
 import type { AssessmentResult, OccAssessmentMetrics, OccSessionState, ScenarioTaskId } from '../types'
 
 // The session's assessment record, kept by the server after every command:
-// score and result from the scenario definition (training-scenarios/assessment),
+// the result from the scenario definition (training-scenarios/assessment),
 // plus how long each checklist step took against its time threshold.
 
 const RESULTS: Record<ReturnType<typeof scoreTrainingScenario>['result'], AssessmentResult> = {
   'IN PROGRESS': 'INCOMPLETE',
-  'NEEDS REVIEW': 'NEEDS_REVIEW',
   PASS: 'PASS',
+  FAIL: 'FAIL',
+  STOPPED: 'STOPPED',
 }
 
 // Paused time does not count towards a step's time.
@@ -34,7 +35,7 @@ function isNewRun(before: OccSessionState, after: OccSessionState) {
 export function updateAssessmentMetrics(
   before: OccSessionState,
   after: OccSessionState,
-  now = new Date().toISOString(),
+  now: string,
 ): OccAssessmentMetrics {
   const base = isNewRun(before, after) ? createAssessmentMetrics() : after.assessmentMetrics
   const startedAt = after.sessionMeta.startedAt ?? base.startedAt
@@ -67,9 +68,7 @@ export function updateAssessmentMetrics(
     completedAt: after.scenarioMode === 'COMPLETE' ? base.completedAt ?? now : undefined,
     lateTasks: taskList.filter((task) => task.status === 'LATE').length,
     onTimeTasks: taskList.filter((task) => task.status === 'ON_TIME').length,
-    rejectedActions: score.rejectedActions,
     result: RESULTS[score.result],
-    score: score.score,
     startedAt,
     tasks,
   }

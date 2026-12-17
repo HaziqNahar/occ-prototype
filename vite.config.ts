@@ -3,8 +3,9 @@ import react from '@vitejs/plugin-react'
 
 // Each production build gets an id, in the app (__APP_BUILD__) and in
 // dist/build.json. Open pages compare the two and offer a reload when the
-// host has been rebuilt (src/components/UpdateBanner.tsx).
-const buildId = new Date().toISOString()
+// host has been rebuilt (src/components/UpdateBanner.tsx). The host build
+// (scripts/build-host.mjs) gives the app and the server one id.
+const buildId = process.env.OCC_BUILD_ID ?? new Date().toISOString()
 
 // https://vite.dev/config/
 export default defineConfig({

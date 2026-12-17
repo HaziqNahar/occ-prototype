@@ -132,14 +132,16 @@ MANUAL_LINE_MAP_ROUTE_PATH_DEFINITIONS.forEach((path) => {
     stationPoint: 'PGLS',
   })
 
-  assert.equal(path?.routeLabel, 'Timetable path PGC to SKG lower mainline')
+  assert.equal(path?.routeLabel, 'Timetable path PGC to HGN lower mainline')
   assert.equal(path?.from, 'PGC')
-  assert.equal(path?.to, 'SKG')
+  assert.equal(path?.to, 'HGN')
   assert.deepEqual(path?.platformStops.map((stop) => `${stop.platformCode}:${stop.stepIndex}:${stop.track}`), [
     'PGC:0:SB',
     'PGL:7:SB',
     'SKG:15:SB',
+    'BGK:20:SB',
   ])
+  assert.equal(path?.steps.at(-1)?.segmentId, 'rail-518', 'a southbound train runs on to the HGN platform and leaves the map there')
 }
 
 {
@@ -150,15 +152,16 @@ MANUAL_LINE_MAP_ROUTE_PATH_DEFINITIONS.forEach((path) => {
     stationPoint: 'SKGS',
   })
 
-  assert.equal(path?.routeLabel, 'Timetable path PGL to SKG lower mainline')
+  assert.equal(path?.routeLabel, 'Timetable path PGL to HGN lower mainline')
   assert.equal(path?.from, 'PGL')
-  assert.equal(path?.to, 'SKG')
+  assert.equal(path?.to, 'HGN')
   assert.deepEqual(path?.platformStops.map((stop) => `${stop.platformCode}:${stop.stepIndex}:${stop.track}`), [
     'PGL:0:SB',
     'SKG:8:SB',
+    'BGK:13:SB',
   ])
   assert.equal(path?.steps[0]?.segmentId, 'rail-710')
-  assert.equal(path?.steps.at(-1)?.segmentId, 'rail-618')
+  assert.equal(path?.steps.at(-1)?.segmentId, 'rail-518')
 }
 
 TIMETABLE_LINE_MAP_ROUTE_PATH_DEFINITIONS.forEach((routePath) => {
@@ -178,17 +181,22 @@ TIMETABLE_LINE_MAP_ROUTE_PATH_DEFINITIONS.forEach((routePath) => {
     `${routePath.id} signal route refs should all exist`,
   )
 
-  const allowedLaunchPRails = routePath.signalRouteRefs?.includes('Route R655_617')
-    ? new Set(['rail-P609', 'rail-P611'])
-    : new Set<string>()
+  // Confirmed crossovers only: the RT1 launch (P609, P611), and at PGC the
+  // platform the timetable names. Photo 20260226_102645 (Line 04, 10:26:43):
+  // 342 at PGCN leaves over P1103, 1115, P1100 (R1104_704); 343 came into
+  // PGCS over P1101, 1115, P1102 (R1101_1109).
+  const allowedPRails = new Set([
+    ...(routePath.signalRouteRefs?.includes('Route R655_617') ? ['rail-P609', 'rail-P611'] : []),
+    ...(routePath.signalRouteRefs?.includes('Route R1101_1109') ? ['rail-P1101', 'rail-1115', 'rail-P1102'] : []),
+    ...(routePath.signalRouteRefs?.includes('Route R1104_704') ? ['rail-P1103', 'rail-1115', 'rail-P1100'] : []),
+  ])
 
   routePath.steps.forEach((step) => {
     assert.equal(
-      step.segmentId.startsWith('rail-P') && !allowedLaunchPRails.has(step.segmentId),
+      (step.segmentId.startsWith('rail-P') || step.segmentId === 'rail-1115') && !allowedPRails.has(step.segmentId),
       false,
-      `${routePath.id} should not timetable-drive P-rails outside the confirmed RT1 launch path`,
+      `${routePath.id} should not timetable-drive ${step.segmentId}: not a confirmed crossover for this path`,
     )
-    assert.notEqual(step.segmentId, 'rail-1115', `${routePath.id} should not timetable-drive rail-1115`)
   })
 
   routePath.platformStops?.forEach((platformStop) => {
@@ -201,9 +209,9 @@ TIMETABLE_LINE_MAP_ROUTE_PATH_DEFINITIONS.forEach((routePath) => {
   assert.equal(
     routePath.steps.some((step) => (
       isTimetableIneligibleGuideRailId(step.segmentId)
-      && !allowedLaunchPRails.has(step.segmentId)
+      && !allowedPRails.has(step.segmentId)
     )),
     false,
-    `${routePath.id} should not include guide rails outside the confirmed RT1 launch path`,
+    `${routePath.id} should not include guide rails outside the confirmed crossovers`,
   )
 })

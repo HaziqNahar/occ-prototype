@@ -1,3 +1,4 @@
+import { serverNowMs } from './serverTime'
 import type { AlarmSummaryRow } from './types'
 
 // Fault scenarios raise one alarm that the trainee must find and acknowledge.
@@ -41,8 +42,10 @@ export function acknowledgeAlarmRows(
   rows: readonly AlarmSummaryRow[],
   indexes: ReadonlySet<number>,
   options: { keepRedTone?: boolean } = {},
+  // The server instant of the acknowledgement.
+  now = serverNowMs(),
 ): AlarmSummaryRow[] {
-  const acknowledgedAt = new Date().toISOString()
+  const acknowledgedAt = new Date(now).toISOString()
 
   return rows.map((row, index) => (
     indexes.has(index)

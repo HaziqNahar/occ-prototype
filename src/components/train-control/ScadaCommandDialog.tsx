@@ -1,9 +1,13 @@
+import type { CommandOutcome } from '../../commandResult'
 import type { TrainCommand, TrainState } from '../../types'
+import { useCommandResult } from '../../useCommandResult'
 import usePopupDrag from './usePopupDrag'
 
 type ScadaCommandDialogProps = {
   command: TrainCommand
-  onApply: () => void
+  // Sends the command; resolves with the server's answer. The dialog closes
+  // only when it is accepted, and otherwise shows the reason.
+  onApply: () => Promise<CommandOutcome>
   onClose: () => void
   train?: TrainState
 }
@@ -15,6 +19,7 @@ function ScadaCommandDialog({
   train,
 }: ScadaCommandDialogProps) {
   const popupDrag = usePopupDrag()
+  const result = useCommandResult()
   const trainRef = train ? `EMU/${train.id}/TRN/XXXXXXXX` : 'EMU/---/TRN/XXXXXXXX'
   const meta = {
     DISPATCH: {
@@ -59,10 +64,22 @@ function ScadaCommandDialog({
         </div>
         <label className="line-map-popup-status">
           <span>Status</span>
-          <output>{meta.next}</output>
+          <output>{result.result.state === 'idle' ? meta.next : result.text}</output>
         </label>
         <div className="line-map-popup-actions line-map-popup-actions--right">
-          <button type="button" onClick={onApply}>Apply</button>
+          <button
+            disabled={result.pending}
+            type="button"
+            onClick={() => {
+              void result.run(meta.label, onApply).then((outcome) => {
+                if (outcome.accepted) {
+                  onClose()
+                }
+              })
+            }}
+          >
+            Apply
+          </button>
           <button type="button" onClick={onClose}>Close</button>
         </div>
       </div>

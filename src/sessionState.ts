@@ -10,10 +10,13 @@ import {
 import type { NelTimetableName, NelTrainRosterItem } from './data/nelTimetable'
 import { createLineMapRuntimeState, LINE_MAP_LAYOUT_VERSION, clearStartupSignalRouteState, normalizeLineMapRuntimeState, resetLineMapRouteSegmentState } from './screens/line-map/lineMapRuntimeState'
 import { clearTimetableGuideRouteState } from './screens/line-map/timetableRouteStateCleanup'
+import { isLaunchTrainAwaitingItsTrip } from './screens/line-map/timetableLaunchHandoff'
 import { getTimetablePlaybackTrainIds } from './screens/line-map/timetablePlayback'
+import { isTrainAtPgcTurnback } from './screens/line-map/pgcTurnback'
 import { clearLineMapPlatformDoorStatesForTrain } from './screens/line-map/platformDoorState'
 import { MONITOR_WIDTH, initialTrains } from './screens/line-map/model'
-import { RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS } from './screens/line-map/trainMovementRoutes'
+import { getLaunchLesson } from './training-scenarios/launchLessonTrains'
+import { getWithdrawalLesson } from './training-scenarios/withdrawalLessonTrains'
 import {
   DEFAULT_TIMETABLE_VIEW_STATE,
   normalizeTimetableViewState,
@@ -32,6 +35,7 @@ import type {
   OccAssessmentMetrics,
   OccSessionMeta,
   OccSessionState,
+  RunOutcome,
   ScenarioNotice,
   ScenarioTaskId,
   ScenarioTaskState,
@@ -43,6 +47,8 @@ import type {
   TrainState,
 } from './types'
 import { createSessionCode } from './sessionCode'
+import { serverNowMs } from './serverTime'
+import { buildRunLedgerFromLog, createRunLedger } from './training-scenarios/runLedger'
 
 const STALE_LINE_MAP_TRAIN_DELTAS = new Set([MONITOR_WIDTH - 1064, MONITOR_WIDTH * 2 - 2084, MONITOR_WIDTH * 3 - 3066, -164, -16, -2, 2, 3, 10])
 
@@ -85,13 +91,13 @@ export const trainingModeDetails: Record<TrainingMode, { label: string; title: s
   PRACTICE: {
     label: 'Practice',
     title: 'Guided practice mode',
-    cue: 'Hints and trainer step controls are visible.',
+    cue: 'Tips and trainer step controls are visible.',
     report: 'Guided learning with trainer support.',
   },
   ASSESSMENT: {
     label: 'Assessment',
     title: 'Assessment mode',
-    cue: 'Hints hidden. Operator actions and rejected commands are scored.',
+    cue: 'Tips hidden. The lesson fails at the first wrong command.',
     report: 'Timed competency check with reduced guidance.',
   },
   PLAYER: {
@@ -199,6 +205,14 @@ function isSessionAlarm(row: AlarmSummaryRow) {
   return !baselineAlarmKeys.has(`${row.timestamp}|${row.asset}|${row.description}`)
 }
 
+// A row from the reference display (already there at shift start), not one
+// raised in this exercise (OCC-14).
+export function isReferenceAlarm(row: AlarmSummaryRow) {
+  return !isSessionAlarm(row)
+}
+
+export const REFERENCE_ALARM_TEXT = 'Reference alarm: on the display at shift start'
+
 export function getAlarmSummaryCounts(rows: readonly AlarmSummaryRow[]) {
   return {
     notAcknowledged: rows.filter((row) => row.ack === 'N').length,
@@ -206,10 +220,18 @@ export function getAlarmSummaryCounts(rows: readonly AlarmSummaryRow[]) {
   }
 }
 
+// What the Total box counts, said on hover: the reference count apart from
+// this exercise's alarms.
+export function getAlarmTotalTitle(rows: readonly AlarmSummaryRow[]) {
+  return `${ALARM_SUMMARY_TOTAL} reference + ${rows.filter(isSessionAlarm).length} in this exercise`
+}
+
 export type AlarmBannerRow = {
   asset: string
   description: string
   mms: string
+  // From the reference display, not this exercise.
+  reference?: boolean
   time: string
   tone: 'grey' | 'orange' | 'red' | 'yellow'
   value: string
@@ -217,10 +239,10 @@ export type AlarmBannerRow = {
 
 // Alarms already on the display when the shift starts.
 const BASELINE_ALARM_BANNER_ROWS: AlarmBannerRow[] = [
-  { asset: 'EMU/008/TRN/XXXXXXX', description: 'Train 008: Train ITAMA Status', mms: 'S', time: '21/06 06:59:23', tone: 'yellow', value: 'NOT GRANTED' },
-  { asset: 'EMU/028/TRN/XXXXXXX', description: 'Train 028 Car 055: DT TCI Status', mms: 'S', time: '21/06 08:29:29', tone: 'orange', value: 'FAILURE' },
-  { asset: 'EMU/026/TRN/XXXXXXX', description: 'Train 026: TCI communication status through radio', mms: 'S', time: '21/06 08:55:58', tone: 'orange', value: 'FAILURE' },
-  { asset: 'EMU/032/TRN/XXXXXXX', description: 'Train 032 Car 063: DT Driving Console Cover Status', mms: 'S', time: '21/06 09:08:24', tone: 'orange', value: 'OPENED (ACTIVE)' },
+  { asset: 'EMU/008/TRN/XXXXXXX', description: 'Train 008: Train ITAMA Status', mms: 'S', reference: true, time: '21/06 06:59:23', tone: 'yellow', value: 'NOT GRANTED' },
+  { asset: 'EMU/028/TRN/XXXXXXX', description: 'Train 028 Car 055: DT TCI Status', mms: 'S', reference: true, time: '21/06 08:29:29', tone: 'orange', value: 'FAILURE' },
+  { asset: 'EMU/026/TRN/XXXXXXX', description: 'Train 026: TCI communication status through radio', mms: 'S', reference: true, time: '21/06 08:55:58', tone: 'orange', value: 'FAILURE' },
+  { asset: 'EMU/032/TRN/XXXXXXX', description: 'Train 032 Car 063: DT Driving Console Cover Status', mms: 'S', reference: true, time: '21/06 09:08:24', tone: 'orange', value: 'OPENED (ACTIVE)' },
 ]
 
 const ALARM_BANNER_SIZE = 4
@@ -338,17 +360,28 @@ function clearTrainOwnedRouteState(
 export function clearInactiveTimetablePlaybackTrains(
   current: OccSessionState,
   activeTrainIds: ReadonlySet<string>,
+  // Trains the timetable has standing at PGC now (pgcTurnback.ts), when the
+  // time is known; otherwise any standing train with a turnback to come.
+  pgcStandingTrainIds?: ReadonlySet<string>,
 ): OccSessionState {
   const timetablePlaybackTrainIds = new Set(getTimetablePlaybackTrainIds(current.timetableRows))
   const scenarioTargetTrainId = current.activeScenario.targetTrainId
+  const launchLessonTrainIds = new Set(current.scenarioMode === 'IDLE'
+    ? []
+    : getLaunchLesson(current.activeScenario.id)?.trains.map((train) => train.trainId) ?? [])
   // A train whose trip is still under way is active (its plan is scheduled);
   // anything else left over is cleared, even during a scenario, so finished
-  // trips cannot pile up on the map.
+  // trips cannot pile up on the map. A launch lesson train handed over at SKG
+  // NB before its timetable trip has started stays there until the trip takes
+  // it on (timetableLaunchHandoff.ts). A train turning back at PGC stands on
+  // its platform until its southbound trip starts (pgcTurnback.ts).
   const inactiveTrainIds = current.trains
     .filter((train) => (
       (train.timetablePlayback || timetablePlaybackTrainIds.has(train.id))
       && !activeTrainIds.has(train.id)
       && train.id !== scenarioTargetTrainId
+      && !isLaunchTrainAwaitingItsTrip(train, launchLessonTrainIds)
+      && !(pgcStandingTrainIds ? pgcStandingTrainIds.has(train.id) : isTrainAtPgcTurnback(current.timetableRows, train))
     ))
     .map((train) => train.id)
 
@@ -402,52 +435,24 @@ function cleanSessionTimetableGuideRouteState(session: OccSessionState): OccSess
 function revealActiveScenarioTargetTrain(session: OccSessionState): OccSessionState {
   const targetTrainId = session.activeScenario.targetTrainId
 
-  if (!targetTrainId || session.scenarioMode !== 'RUNNING') {
+  // A timed lesson places its trains itself (launchLesson.ts, withdrawalLesson.ts).
+  if (!targetTrainId || session.scenarioMode !== 'RUNNING' || getLaunchLesson(session.activeScenario.id) || getWithdrawalLesson(session.activeScenario.id)) {
     return session
   }
 
-  const launchSignalStep = RT1_S655_TO_SKG_LAUNCH_ROUTE_STEPS[1]
-  const shouldStageLaunchTargetAtSignal = (
-    session.activeScenario.id === 'train-launch'
-    && !session.scenarioTasks.dispatchTrain
-    && Boolean(launchSignalStep)
-  )
   let changed = false
   const trains = session.trains.map((train) => {
     if (train.id !== targetTrainId) {
       return train
     }
 
-    const nextTrain = shouldStageLaunchTargetAtSignal && launchSignalStep
-      ? {
-          ...train,
-          direction: 'right' as const,
-          isMoving: false,
-          lineMapVisible: true,
-          occupancySegmentId: launchSignalStep.segmentId,
-          service: 'NB' as const,
-          status: 'WAIT' as const,
-          timetablePlayback: false,
-          x: launchSignalStep.point.x,
-          y: launchSignalStep.point.y,
-        }
-      : {
-          ...train,
-          lineMapVisible: true,
-          timetablePlayback: false,
-        }
+    const nextTrain = {
+      ...train,
+      lineMapVisible: true,
+      timetablePlayback: false,
+    }
 
-    if (
-      nextTrain.direction === train.direction
-      && nextTrain.isMoving === train.isMoving
-      && nextTrain.lineMapVisible === train.lineMapVisible
-      && nextTrain.occupancySegmentId === train.occupancySegmentId
-      && nextTrain.service === train.service
-      && nextTrain.status === train.status
-      && nextTrain.timetablePlayback === train.timetablePlayback
-      && nextTrain.x === train.x
-      && nextTrain.y === train.y
-    ) {
+    if (nextTrain.lineMapVisible === train.lineMapVisible && nextTrain.timetablePlayback === train.timetablePlayback) {
       return train
     }
 
@@ -463,8 +468,8 @@ function revealActiveScenarioTargetTrain(session: OccSessionState): OccSessionSt
     : session
 }
 
-export function createSessionMeta(lifecycle: SessionLifecycle = 'CREATED'): OccSessionMeta {
-  const createdAt = new Date().toISOString()
+export function createSessionMeta(lifecycle: SessionLifecycle = 'CREATED', now = serverNowMs()): OccSessionMeta {
+  const createdAt = new Date(now).toISOString()
 
   return {
     // Each new or reset session gets a fresh code; the backend keeps it until the next reset.
@@ -481,7 +486,6 @@ export function createAssessmentMetrics(): OccAssessmentMetrics {
     ...currentTasks,
     [task.id]: {
       label: task.label,
-      score: 0,
       status: 'PENDING',
       taskId: task.id,
       thresholdSeconds: scenarioTaskThresholds[task.id],
@@ -492,9 +496,7 @@ export function createAssessmentMetrics(): OccAssessmentMetrics {
     aidsUsed: { locate: 0, showMe: 0 },
     lateTasks: 0,
     onTimeTasks: 0,
-    rejectedActions: 0,
     result: 'INCOMPLETE',
-    score: 0,
     tasks,
   }
 }
@@ -509,31 +511,22 @@ function normalizeAssessmentMetrics(metrics: Partial<OccAssessmentMetrics> | und
     },
   }), {} as OccAssessmentMetrics['tasks'])
 
+  // A session saved before Pass/Fail only: its Needs review is Stopped, and
+  // its score figures are dropped.
+  const kept: Partial<OccAssessmentMetrics> & { rejectedActions?: number; score?: number } = { ...metrics }
+
+  delete kept.rejectedActions
+  delete kept.score
+
+  const result = (kept.result as string | undefined) === 'NEEDS_REVIEW' ? 'STOPPED' : kept.result
+
+  Object.values(tasks).forEach((task) => delete (task as { score?: number }).score)
+
   return {
     ...fallback,
-    ...metrics,
+    ...kept,
+    ...(result ? { result } : {}),
     tasks,
-  }
-}
-
-// Paused time ends when the run leaves PAUSED by any route (resume, a trainee
-// action that restarts the run, or completion).
-function getPauseMeta(currentMeta: OccSessionMeta, lifecycle: SessionLifecycle, now: string) {
-  if (lifecycle === 'CREATED') {
-    return { pausedAt: undefined, pausedSeconds: undefined }
-  }
-
-  if (lifecycle === 'PAUSED') {
-    return { pausedAt: currentMeta.pausedAt ?? now, pausedSeconds: currentMeta.pausedSeconds }
-  }
-
-  if (!currentMeta.pausedAt) {
-    return { pausedAt: undefined, pausedSeconds: currentMeta.pausedSeconds }
-  }
-
-  return {
-    pausedAt: undefined,
-    pausedSeconds: (currentMeta.pausedSeconds ?? 0) + getOpenPauseMs(currentMeta, Date.parse(now)) / 1000,
   }
 }
 
@@ -563,25 +556,6 @@ export function getRunElapsedSeconds(
   }
 
   return Math.max(0, (atMs - startedAtMs - getRunPausedMs(meta, atMs)) / 1000)
-}
-
-export function updateSessionLifecycle(sessionMeta: OccSessionMeta | undefined, lifecycle: SessionLifecycle): OccSessionMeta {
-  const currentMeta = sessionMeta ?? createSessionMeta(lifecycle)
-  const now = new Date().toISOString()
-
-  return {
-    ...currentMeta,
-    completedAt: lifecycle === 'CREATED'
-      ? undefined
-      : lifecycle === 'COMPLETE' ? currentMeta.completedAt ?? now : currentMeta.completedAt,
-    lifecycle,
-    ...getPauseMeta(currentMeta, lifecycle, now),
-    startedAt: lifecycle === 'CREATED'
-      ? undefined
-      : lifecycle === 'RUNNING' || lifecycle === 'COMPLETE'
-        ? currentMeta.startedAt ?? now
-        : currentMeta.startedAt,
-  }
 }
 
 function createInitialTrainStates(timetableName: NelTimetableName = DEFAULT_NEL_TIMETABLE_NAME): TrainState[] {
@@ -622,10 +596,12 @@ export function getBaselineTrainState(timetableName: NelTimetableName, trainId: 
 // alarm list starts from the shift's opening alarms, so an old incident alarm
 // can neither confuse the trainee nor be acknowledged for credit.
 export function clearPreviousScenarioRun(session: OccSessionState): OccSessionState {
-  const previousTrainId = session.activeScenario.targetTrainId
-  const baselineTrain = previousTrainId
-    ? createInitialTrainStates(session.timetableName).find((train) => train.id === previousTrainId)
-    : undefined
+  // A timed lesson's trains (not yet handed to the timetable) all go back.
+  const lessonTrainIds = (getLaunchLesson(session.activeScenario.id) ?? getWithdrawalLesson(session.activeScenario.id))?.trains
+    .map((train) => train.trainId)
+    .filter((trainId) => session.trains.some((train) => train.id === trainId && train.timetablePlayback !== true))
+  const previousTrainIds = new Set(lessonTrainIds ?? [session.activeScenario.targetTrainId ?? ''])
+  const baselineTrains = createInitialTrainStates(session.timetableName).filter((train) => previousTrainIds.has(train.id))
   const plannedRows = getTimetableRows(session.timetableName)
 
   return {
@@ -633,7 +609,7 @@ export function clearPreviousScenarioRun(session: OccSessionState): OccSessionSt
     alarmSummaryRows,
     eventRows: alarmRows,
     timetableRows: session.timetableRows.flatMap((row) => {
-      if (row.train !== previousTrainId) {
+      if (!previousTrainIds.has(row.train)) {
         return [row]
       }
 
@@ -641,9 +617,7 @@ export function clearPreviousScenarioRun(session: OccSessionState): OccSessionSt
 
       return planned ? [planned] : []
     }),
-    trains: baselineTrain
-      ? session.trains.map((train) => (train.id === previousTrainId ? baselineTrain : train))
-      : session.trains,
+    trains: session.trains.map((train) => baselineTrains.find((baseline) => baseline.id === train.id) ?? train),
   }
 }
 
@@ -682,13 +656,14 @@ export function createInitialSession(
     trainingMode,
     trainees: initialTrainees,
     trains: createInitialTrainStates(timetableName),
-    updatedAt: Date.now(),
+    runLedger: createRunLedger(),
+    updatedAt: serverNowMs(),
   }
 }
 
 export function createResetSessionState(
   trainingMode: TrainingMode = 'PRACTICE',
-  updatedAt = Date.now(),
+  updatedAt = serverNowMs(),
   scenarioRevision = 0,
   timetableName: NelTimetableName = DEFAULT_NEL_TIMETABLE_NAME,
 ): OccSessionState {
@@ -751,7 +726,12 @@ function mergeStoredTrains(
       }
     }
 
-    const hasStaleGeometry = STALE_LINE_MAP_TRAIN_DELTAS.has(Math.round(train.x - stored.x))
+    // A train on the map on a block was put there by this layout's steps: it
+    // stays where it was after a restart. The old-layout offsets only apply
+    // to a train with no block (309 standing at PGCS, x 4460, is 3 px from
+    // its roster x 4463 and was being reset off the map).
+    const isOnBlock = stored.lineMapVisible === true && Boolean(stored.occupancySegmentId)
+    const hasStaleGeometry = !isOnBlock && STALE_LINE_MAP_TRAIN_DELTAS.has(Math.round(train.x - stored.x))
 
     if (preserveGeometry && !hasStaleGeometry) {
       return {
@@ -915,7 +895,19 @@ export function restoreSession(parsed: Partial<OccSessionState>): OccSessionStat
       trainingMode: parsed.trainingMode ?? 'PRACTICE',
       trainees: parsed.trainees ?? initialTrainees,
       trains: storedTrains,
-      updatedAt: Date.now(),
+      updatedAt: serverNowMs(),
+    }
+
+    // A session saved before the run ledger existed gets it from its log.
+    if (!parsed.runLedger) {
+      nextSession.runLedger = buildRunLedgerFromLog(nextSession)
+    }
+
+    // A run saved before Pass/Fail only: its Needs review is Stopped.
+    const savedOutcome = nextSession.runLedger.outcome as (RunOutcome & { result: string }) | undefined
+
+    if (savedOutcome && (savedOutcome.result as string) === 'NEEDS_REVIEW') {
+      nextSession.runLedger = { ...nextSession.runLedger, outcome: { ...savedOutcome, reason: 'STOPPED', result: 'STOPPED' } }
     }
 
     return revealActiveScenarioTargetTrain({

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from 'react'
+import { useContext } from 'react'
 import type { CSSProperties } from 'react'
 import footerAdminIcon from '../assets/toolbar-icons/admin.png'
 import footerCardIcon from '../assets/toolbar-icons/card.png'
@@ -21,43 +21,37 @@ import footerTrafficIcon from '../assets/toolbar-icons/traffic.png'
 import footerUtilityIcon from '../assets/toolbar-icons/utility.png'
 import footerWindowPairIcon from '../assets/toolbar-icons/window_pair.png'
 import footerWindowPanelIcon from '../assets/toolbar-icons/window_panel.png'
+import { NOT_IN_SIMULATOR } from '../scadaUnavailable'
 import { OperatorNameContext } from './operatorName'
 
-const WEEKDAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+// The SCADA footer keeps the reference layout (OCC-18). What works here: the
+// four page and window arrows where the screen handles them (the Line Map),
+// and Print, which prints the page. Every other control stays in place,
+// disabled, with the reason on hover. None of them shows a pressed state.
+
 
 type ScadaFooterProps = {
   active: string
   compact?: boolean
   leftMode: string
-  onModeSelect?: (mode: string) => void
+  // The four arrows (NAV LAYOUT/WINDOW LEFT/RIGHT); without it they are disabled.
   onToolSelect?: (tool: string) => void
   status: string
-}
-
-function formatClock(date: Date) {
-  const pad = (value: number) => String(value).padStart(2, '0')
-
-  return {
-    date: `${WEEKDAY_LABELS[date.getDay()]}, ${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()}`,
-    time: `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`,
-  }
 }
 
 function FooterButton({
   className = '',
   icon,
   label,
-  onClick,
   style,
 }: {
   className?: string
   icon?: string
   label: string
-  onClick?: () => void
   style?: CSSProperties
 }) {
   return (
-    <button className={`scada-dom-button ${className}`} onClick={onClick} style={style} type="button">
+    <button className={`scada-dom-button ${className}`} disabled style={style} title={NOT_IN_SIMULATOR} type="button">
       {icon ? (
         <>
           <img alt="" draggable={false} src={icon} />
@@ -68,31 +62,16 @@ function FooterButton({
   )
 }
 
+// The footer clock is not shown on the trainee monitors (Haziq, 11 Dec): its
+// slot stays, empty, so nothing else in the footer moves.
 function FooterClock() {
-  const [now, setNow] = useState(() => new Date())
-  const display = formatClock(now)
-
-  useEffect(() => {
-    const intervalId = window.setInterval(() => setNow(new Date()), 1000)
-
-    return () => window.clearInterval(intervalId)
-  }, [])
-
-  return (
-    <div className="scada-dom-clock" title={`Current workstation time: ${display.time} ${display.date}`}>
-      <span>{display.time}</span>
-      <span>{display.date}</span>
-    </div>
-  )
+  return <div aria-hidden="true" className="scada-dom-clock scada-dom-clock--hidden" data-testid="footer-clock-slot" />
 }
 
 export default function ScadaFooter({
   compact = false,
-  onModeSelect,
   onToolSelect,
 }: ScadaFooterProps) {
-  const [activeTool, setActiveTool] = useState<string | null>(null)
-  const [activeMode, setActiveMode] = useState<string | null>(null)
   const operatorName = useContext(OperatorNameContext)
   const primaryButtons = [
     { icon: footerLayoutIcon, label: 'LAYOUT', tool: 'LAYOUT', width: 108, x: 1 },
@@ -128,25 +107,15 @@ export default function ScadaFooter({
     { icon: footerCardIcon, label: 'Card', tool: 'CARD', x: 792 },
     { icon: footerDeviceArrowIcon, label: 'Device control', tool: 'DEVICE', x: 1073 },
   ]
-  const selectTool = (tool: string) => {
-    setActiveTool(tool)
-    onToolSelect?.(tool)
-  }
-
-  const selectMode = (mode: string) => {
-    setActiveMode(mode)
-    onModeSelect?.(mode)
-  }
 
   return (
     <div className={`scada-dom-footer${compact ? ' scada-dom-footer--compact' : ''}`}>
       {!compact && primaryButtons.map((button) => (
         <FooterButton
-          className={`line-map-footer-primary-button${button.tool === activeTool ? ' is-selected' : ''}`}
+          className="line-map-footer-primary-button"
           icon={button.icon}
           key={button.tool}
           label={button.label}
-          onClick={() => selectTool(button.tool)}
           style={{ left: button.x, top: 8, width: button.width }}
         />
       ))}
@@ -156,12 +125,11 @@ export default function ScadaFooter({
             {navButtons.map((button) => (
               <button
                 aria-label={button.label}
-                aria-pressed={activeTool === button.tool}
-                className={activeTool === button.tool ? 'is-selected' : undefined}
+                disabled={!onToolSelect}
                 key={button.tool}
-                onClick={() => selectTool(button.tool)}
+                onClick={() => onToolSelect?.(button.tool)}
                 style={{ left: button.x, width: button.width }}
-                title={button.label}
+                title={onToolSelect ? button.label : `${button.label}: ${NOT_IN_SIMULATOR.toLowerCase()}`}
                 type="button"
               >
                 <img alt="" draggable={false} src={button.icon} />
@@ -170,9 +138,9 @@ export default function ScadaFooter({
           </div>
           <button
             aria-label="Help"
-            aria-pressed={activeTool === 'HELP'}
-            className={`line-map-footer-help-button${activeTool === 'HELP' ? ' is-selected' : ''}`}
-            onClick={() => selectTool('HELP')}
+            className="line-map-footer-help-button"
+            disabled
+            title={`Help: ${NOT_IN_SIMULATOR.toLowerCase()}`}
             type="button"
           >
             <img alt="" draggable={false} src={footerHelpIcon} />
@@ -185,11 +153,9 @@ export default function ScadaFooter({
             'scada-dom-footer-mode-button',
             `scada-dom-footer-mode-button--${button.tone}`,
             (button.label === 'NorthBound' || button.label === 'SouthBound' ? 'scada-dom-footer-speed-button' : ''),
-            (button.label === activeMode ? 'is-selected' : ''),
           ].filter(Boolean).join(' ')}
           key={button.label}
           label={button.label}
-          onClick={() => selectMode(button.label)}
           style={{ left: button.x, top: 54, width: button.w }}
         />
       ))}
@@ -197,12 +163,11 @@ export default function ScadaFooter({
       <div className="line-map-footer-icon-row" style={compact ? { top: 6 } : undefined}>
         {iconButtons.map((item) => (
           <button
-            aria-pressed={activeTool === item.tool}
-            className={activeTool === item.tool ? 'is-selected' : undefined}
+            aria-label={item.label}
+            disabled
             key={item.tool}
-            onClick={() => selectTool(item.tool)}
             style={{ left: item.x }}
-            title={item.label}
+            title={`${item.label}: ${NOT_IN_SIMULATOR.toLowerCase()}`}
             type="button"
           >
             <img alt="" draggable={false} src={item.icon} />
@@ -211,9 +176,8 @@ export default function ScadaFooter({
       </div>
       <button
         aria-label="Print"
-        aria-pressed={activeTool === 'PRINTER'}
-        className={`line-map-footer-print${activeTool === 'PRINTER' ? ' is-selected' : ''}`}
-        onClick={() => selectTool('PRINTER')}
+        className="line-map-footer-print"
+        onClick={() => window.print()}
         style={compact ? { top: 7 } : undefined}
         title="Print"
         type="button"

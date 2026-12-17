@@ -39,8 +39,8 @@ function timetableRow(overrides: Partial<TimetableRow> = {}): TimetableRow {
   const systemNow = new Date(2026, 0, 1, 17, 20, 0)
   const clock = startTimetablePlaybackClock([timetableRow()], systemNow)
 
-  assert.equal(formatTimetableClockTime(clock, systemNow), '05:33:20')
-  assert.equal(formatTimetableClockTime(clock, new Date(systemNow.getTime() + 3000)), '05:34:20')
+  assert.equal(formatTimetableClockTime(clock, systemNow), '05:29:02')
+  assert.equal(formatTimetableClockTime(clock, new Date(systemNow.getTime() + 3000)), '05:30:02')
 }
 
 {
@@ -50,7 +50,7 @@ function timetableRow(overrides: Partial<TimetableRow> = {}): TimetableRow {
     timetableRow({ sched: '1000', stationTime: '05:33:20', train: '301' }),
   ], systemNow)
 
-  assert.equal(formatTimetableClockTime(clock, systemNow), '05:33:20')
+  assert.equal(formatTimetableClockTime(clock, systemNow), '05:29:02')
 }
 
 {

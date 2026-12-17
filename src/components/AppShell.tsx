@@ -1,7 +1,12 @@
+import { useCallback, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { PublicUser } from '../accounts'
 import sbsTransitLogo from '../assets/sbs-transit-logo.png'
+import { authApi } from '../authClient'
 import type { AppRoute } from '../types'
+import ChangePasswordForm from './ChangePasswordForm'
+import SidePanel from './SidePanel'
+import Toast from './Toast'
 
 export type AppShellSection = 'console' | 'history' | 'progress' | 'people' | 'session'
 
@@ -45,7 +50,11 @@ function AppShell({ actions, active, children, offline, onNavigate, onSignOut, p
           { label: 'My progress', route: '/progress', section: 'progress' } as NavItem,
         ]),
       ]
-  const initials = (user?.name ?? 'Trainer').split(/[\s_]+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase()
+  // Everyone signed in changes their own password here (R18).
+  const [changingPassword, setChangingPassword] = useState(false)
+  const [changed, setChanged] = useState(false)
+  const closePasswordPanel = useCallback(() => setChangingPassword(false), [])
+  const clearChanged = useCallback(() => setChanged(false), [])
 
   return (
     <div className="app-shell">
@@ -68,11 +77,20 @@ function AppShell({ actions, active, children, offline, onNavigate, onSignOut, p
           ))}
         </nav>
         <div className="app-shell-user">
-          <span className="app-shell-avatar" aria-hidden="true">{initials}</span>
           <span className="app-shell-user-name">{user?.name ?? 'Local session'}</span>
+          {user && (
+            <button type="button" onClick={() => {
+              setChanged(false)
+              setChangingPassword(true)
+            }}>
+              Change password
+            </button>
+          )}
           {user && onSignOut
             ? <button type="button" onClick={onSignOut}>Sign out</button>
             : <button type="button" onClick={() => onNavigate('/')}>Exit</button>}
+          {/* The build the app and server share (scripts/build-host.mjs). */}
+          <small className="app-shell-build" data-testid="app-build">Build {__APP_BUILD__}</small>
         </div>
       </aside>
       <main className={`app-shell-main ${pageClassName ?? ''}`}>
@@ -84,6 +102,20 @@ function AppShell({ actions, active, children, offline, onNavigate, onSignOut, p
           {actions && <div className="app-shell-actions">{actions}</div>}
         </header>
         {children}
+        {changingPassword && (
+          <SidePanel onClose={closePasswordPanel} title="Change password">
+            <ChangePasswordForm
+              aside={<button type="button" onClick={closePasswordPanel}>Cancel</button>}
+              className="side-panel-form"
+              onChange={(currentPassword, newPassword) => authApi.changePassword(currentPassword, newPassword)}
+              onDone={() => {
+                setChangingPassword(false)
+                setChanged(true)
+              }}
+            />
+          </SidePanel>
+        )}
+        {changed && <Toast message="Password changed." onClose={clearChanged} />}
       </main>
     </div>
   )

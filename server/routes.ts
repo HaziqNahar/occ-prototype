@@ -1,9 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { serverNowMs } from '../src/serverTime'
 import { AuthService } from './auth'
 import { createBackup, listBackups } from './backup'
+import { readAppBuild, SERVER_BUILD } from './buildInfo'
 import type { OccDatabase } from './database'
 import { getRunDetail, getTraineeProgress, listRuns } from './history'
 import { toRunSummary } from '../src/history'
+import { NOTES_MAX_LENGTH, NOTES_MESSAGES } from '../src/reportNotes'
 import { createId, readJsonBody, RequestError, sendJson, setCorsHeaders } from './http'
 import { getTransportEvents, recordTransportEvent } from './realtime'
 import { SessionStore } from './sessionStore'
@@ -11,6 +14,10 @@ import type { ManagedSession } from './sessionStore'
 import { serveStatic } from './static'
 import type { PublicUser } from '../src/accounts'
 import type { SessionActor, SessionCommand } from '../src/session-commands/types'
+import type { SessionCommandResponse, SessionUpdateMessage } from '../src/session-commands/protocol'
+import { checkLessonIdentity, OUTDATED_CLIENT_REASON } from '../src/session-commands/runGuards'
+import type { LessonIdentity } from '../src/runWindows'
+import type { CommandRecord } from './commandLedger'
 import type {
   MonitorLaunchRoute,
   SessionMonitorLaunch,
@@ -63,6 +70,17 @@ function readToken(request: IncomingMessage, url: URL) {
 }
 
 const NO_SESSION_MESSAGE = 'No session yet. The trainer creates one on the Trainer Console.'
+
+// What an account that must change its password may still call.
+const PASSWORD_CHANGE_ROUTES = new Set([
+  'GET /api/auth/status',
+  'GET /api/auth/me',
+  'GET /api/health',
+  'GET /api/time',
+  'POST /api/auth/login',
+  'POST /api/auth/logout',
+  'POST /api/auth/password',
+])
 
 // HTTP API for the OCC training sessions. Browsers send commands; the server
 // applies them and streams the result. Everything but health and sign-in needs
@@ -120,8 +138,49 @@ export function createRoutes(
     sendJson(response, statusCode, { ...extra, ...store.snapshot(managed), updatedAt: managed.session.updatedAt })
   }
 
+  // The answer to a command, as the window reads it (protocol.ts).
+  function toCommandResponse(commandId: string | undefined, record: CommandRecord, extra: { duplicate?: boolean; update?: SessionUpdateMessage | null } = {}): SessionCommandResponse {
+    return {
+      accepted: record.accepted,
+      ...(commandId ? { commandId } : {}),
+      ...(extra.duplicate ? { duplicate: true } : {}),
+      ...(record.error ? { error: record.error } : {}),
+      ok: true,
+      reason: record.reason,
+      sessionId: record.sessionId,
+      update: extra.update ?? null,
+      version: record.version,
+    }
+  }
+
+  // A window's lesson and run (runWindows.ts), or null when it sent none.
+  function readIdentity(body: Record<string, unknown>): LessonIdentity | null {
+    const lessonKey = optionalString(body.lessonKey)
+    const runId = optionalString(body.runId)
+
+    return lessonKey && runId ? { lessonKey, runId } : null
+  }
+
+  // POST /api/session/commands. In order: a command id answered before gets
+  // that answer again (R6); a request without its id, lesson and run comes
+  // from an older page and is refused (it could act on another lesson); then
+  // the session store checks the lesson, run and simulation owner before any
+  // change (OCC-06).
   async function handleCommand(request: IncomingMessage, response: ServerResponse, user: PublicUser) {
     const body = await readJsonBody(request)
+    const actor = toActor(user)
+    const commandId = optionalString(body.commandId)
+    const answered = store.findCommand(actor, commandId)
+
+    if (answered) {
+      sendJson(response, 200, toCommandResponse(commandId, answered, { duplicate: true }))
+      return
+    }
+
+    if (!body.command || typeof body.command !== 'object' || Array.isArray(body.command)) {
+      throw new RequestError('Expected a command object.')
+    }
+
     const requestedSessionId = optionalString(body.sessionId)
     const managed = resolveSession(requestedSessionId, user)
 
@@ -131,25 +190,74 @@ export function createRoutes(
       return
     }
 
-    const actor = toActor(user)
     const command = body.command as SessionCommand
-    const outcome = store.applyCommand(managed, command, actor, {
-      commandId: optionalString(body.commandId),
-      sourceId: optionalString(body.sourceId),
-    })
-
-    sendJson(response, 200, {
+    const identity = readIdentity(body)
+    const meta = { commandId, sourceId: optionalString(body.sourceId) }
+    const outcome = commandId && identity
+      ? store.applyCommand(managed, command, actor, { ...meta, identity })
+      : store.refuseCommand(managed, command, actor, meta, OUTDATED_CLIENT_REASON, 'outdated_client')
+    const record: CommandRecord = outcome.recorded ?? {
       accepted: outcome.result.accepted,
-      ok: true,
+      ...(outcome.error ? { error: outcome.error } : {}),
       reason: outcome.result.reason ?? null,
       sessionId: outcome.managed.id,
-      update: outcome.update,
+      type: command.type,
       version: outcome.managed.version,
-    })
+    }
+
+    sendJson(response, 200, toCommandResponse(commandId, record, { duplicate: Boolean(outcome.recorded), update: outcome.update }))
   }
 
-  async function handleScreenJoin(request: IncomingMessage, response: ServerResponse, managed: ManagedSession) {
+  // POST /api/session/commands/settle: a window that got no answer asks what
+  // became of its command (R5). The answer is final: a command the server
+  // never received is refused from now on, so a late copy changes nothing.
+  async function handleSettle(request: IncomingMessage, response: ServerResponse, user: PublicUser) {
+    const commandId = optionalString((await readJsonBody(request)).commandId)
+
+    if (!commandId) {
+      throw new RequestError('Expected a command id.')
+    }
+
+    // A record names its own session; one never received names the followed one.
+    const managed = followed(user)
+    const record = store.settleCommand(toActor(user), commandId, managed)
+
+    sendJson(response, 200, { ...toCommandResponse(commandId, record), settled: true })
+  }
+
+  // Windows of one browser share an event stream (OCC-20; its id starts
+  // "shared-"). Each window names it when it reports in; when the last
+  // connection of that stream closes (the browser closed or crashed), every
+  // window it carried is closed, as a window's own stream did before.
+  const sharedStreamWindows = new Map<string, Set<string>>()
+  const sharedStreamConnections = new Map<string, number>()
+
+  function openSharedStream(streamId: string) {
+    sharedStreamConnections.set(streamId, (sharedStreamConnections.get(streamId) ?? 0) + 1)
+  }
+
+  function closeSharedStream(streamId: string) {
+    const left = (sharedStreamConnections.get(streamId) ?? 1) - 1
+
+    if (left > 0) {
+      sharedStreamConnections.set(streamId, left)
+      return
+    }
+
+    sharedStreamConnections.delete(streamId)
+    sharedStreamWindows.get(streamId)?.forEach((sourceId) => store.closeScreen(sourceId))
+    sharedStreamWindows.delete(streamId)
+  }
+
+  async function handleScreenJoin(request: IncomingMessage, response: ServerResponse, managed: ManagedSession, user: PublicUser | null) {
     const body = await readJsonBody(request)
+    const streamId = optionalString(body.streamId)
+    const windowId = optionalString(body.sourceId)
+
+    if (streamId?.startsWith('shared-') && windowId) {
+      sharedStreamWindows.set(streamId, (sharedStreamWindows.get(streamId) ?? new Set()).add(windowId))
+    }
+
     const label = optionalString(body.label)
     const role = optionalString(body.role)
     const route = optionalString(body.route) as SessionScreenJoin['route'] | undefined
@@ -159,13 +267,18 @@ export function createRoutes(
       return
     }
 
+    const identity = readIdentity(body)
     const screen = store.registerScreen(managed, {
       label,
       role: role as SessionScreenRole,
       route,
       sourceId: optionalString(body.sourceId),
       transport: body.transport as SessionTransportSnapshot | undefined,
-      wantsSimulation: body.wantsSimulation === true,
+      ...(user ? { userId: user.id, userRole: user.role === 'trainee' ? 'trainee' as const : 'trainer' as const } : {}),
+      // A window that does not say which lesson it shows (an older page)
+      // still reports in, but does not take the train simulation.
+      wantsSimulation: body.wantsSimulation === true && identity !== null,
+      ...(identity ? { identity } : {}),
     })
 
     sendJson(response, 200, { ok: true, screen, sessionId: managed.id, version: managed.version })
@@ -215,15 +328,22 @@ export function createRoutes(
     sendJson(response, 202, { ok: true, request: launchRequest })
   }
 
-  // A Line Map window asks for the session's train simulation; takeover forces it.
-  async function handleSimulationClaim(request: IncomingMessage, response: ServerResponse, managed: ManagedSession) {
+  // A Line Map window offers to run the session's timetable traffic; the
+  // server chooses (simulationOwner.ts).
+  // The claim names the lesson and run the window showed: a window on an
+  // earlier lesson, or one that does not say (an older page), is refused and
+  // told why (error), so it catches up first (OCC-06).
+  async function handleSimulationClaim(request: IncomingMessage, response: ServerResponse, managed: ManagedSession, user: PublicUser | null) {
     const body = await readJsonBody(request)
-    const owner = store.claimSimulation(managed, optionalString(body.sourceId), {
+    const identity = readIdentity(body)
+    const error = !identity ? 'outdated_client' : checkLessonIdentity(managed.session, identity) ? 'stale_lesson' : null
+    const owner = !error && store.claimSimulation(managed, {
       label: optionalString(body.label) ?? 'Line Map',
-      takeover: body.takeover === true,
-    })
+      sourceId: optionalString(body.sourceId) ?? '',
+      ...(user ? { userId: user.id, userRole: user.role === 'trainee' ? 'trainee' as const : 'trainer' as const } : {}),
+    }, identity ?? undefined)
 
-    sendJson(response, 200, { ok: true, owner, simulationOwner: managed.session.sessionMeta.simulationOwner ?? null })
+    sendJson(response, 200, { ...(error ? { error } : {}), ok: true, owner, simulationOwner: managed.session.sessionMeta.simulationOwner ?? null })
   }
 
   async function handleClearRuntime(request: IncomingMessage, response: ServerResponse) {
@@ -235,20 +355,42 @@ export function createRoutes(
     sendSnapshot(response, managed, 200, { ok: true })
   }
 
-  // Trainer notes for the current run. The score comes from the server's session.
-  async function handleReportArchive(request: IncomingMessage, response: ServerResponse, user: PublicUser) {
+  // Trainer notes, from the Report (POST /api/reports) or History (POST
+  // /api/history/:run/notes), by one rule (sessionStore.writeRunNotes): the
+  // run, the version the editor loaded and the words are required; signOff
+  // signs them. A stale write is refused with 409 and the record as it now
+  // stands; nothing is written (R3, OCC-02). The score is the server's.
+  async function handleNotesWrite(request: IncomingMessage, response: ServerResponse, user: PublicUser, pathRunId?: string) {
+    const trainer = requireTrainer(user)
     const body = await readJsonBody(request)
-    const managed = resolveSession(optionalString(body.sessionId), user)
+    const runId = pathRunId ?? optionalString(body.runId)
+    const version = typeof body.version === 'number' && Number.isInteger(body.version) && body.version >= 0 ? body.version : undefined
 
-    if (!managed) {
-      sendJson(response, 404, { error: 'unknown_session', message: 'That session has ended.' })
+    if (!runId || version === undefined) {
+      sendJson(response, 428, { error: 'version_required', message: NOTES_MESSAGES.versionRequired })
       return
     }
 
-    const notes = typeof body.notes === 'string' ? body.notes.slice(0, 10_000) : ''
-    const report = store.archiveReport(managed, notes)
+    if (typeof body.notes !== 'string') {
+      throw new RequestError('Expected notes.', 400)
+    }
 
-    sendJson(response, 201, { ok: true, report })
+    const written = store.writeRunNotes(
+      { notes: body.notes.slice(0, NOTES_MAX_LENGTH), runId, signOff: body.signOff === true, version },
+      { id: trainer.id, name: trainer.name },
+    )
+
+    if ('error' in written) {
+      // History names a saved run: one it does not have is not found.
+      sendJson(response, pathRunId && written.error === 'stale_run' ? 404 : 409, pathRunId && written.error === 'stale_run' ? { error: 'not_found', message: 'No such run.' } : written)
+      return
+    }
+
+    sendJson(response, pathRunId ? 200 : 201, {
+      ok: true,
+      record: written.record,
+      run: written.report ? toRunSummary(written.report) : null,
+    })
   }
 
   async function handleAccountRoute(request: IncomingMessage, response: ServerResponse, method: string, pathname: string, user: PublicUser | null) {
@@ -274,6 +416,11 @@ export function createRoutes(
         const token = readToken(request, new URL(request.url ?? '/', 'http://localhost'))
 
         if (token) {
+          // A trainee's own Sign out, told apart from a lost connection (R10).
+          if (user?.role === 'trainee') {
+            store.traineeSignedOut(user.id)
+          }
+
           auth.signOut(token)
         }
 
@@ -283,9 +430,24 @@ export function createRoutes(
       case 'GET /api/auth/me':
         sendJson(response, 200, { user: requireUser(user) })
         return true
+      // Anyone signed in: their own password, giving the current one.
+      case 'POST /api/auth/password': {
+        const signedIn = requireUser(user)
+        const body = await readJsonBody(request)
+        const updated = await auth.changeOwnPassword(
+          signedIn,
+          readToken(request, new URL(request.url ?? '/', 'http://localhost')) ?? '',
+          String(body.currentPassword ?? ''),
+          String(body.newPassword ?? ''),
+        )
+
+        db.logAction({ actor: toActor(signedIn), detail: `${signedIn.id}: own password changed`, kind: 'account.updated' })
+        sendJson(response, 200, { user: updated })
+        return true
+      }
       case 'GET /api/users':
         requireAdmin(user)
-        sendJson(response, 200, { users: auth.listUsers() })
+        sendJson(response, 200, { firstSignInChange: auth.firstSignInChange, users: auth.listUsers() })
         return true
       case 'POST /api/users': {
         const admin = requireAdmin(user)
@@ -400,32 +562,13 @@ export function createRoutes(
     return false
   }
 
-  // Trainer notes on a saved run, also one stopped before Complete. Only the
-  // notes change: the score stays the server's.
-  async function handleRunNotes(request: IncomingMessage, response: ServerResponse, id: string, user: PublicUser) {
-    const trainer = requireTrainer(user)
-    const body = await readJsonBody(request)
-    const report = db.getReport(id)
-
-    if (!report) {
-      throw new RequestError('No such run.', 404)
-    }
-
-    const notes = typeof body.notes === 'string' ? body.notes.slice(0, 10_000) : ''
-    const sessionId = typeof report.summary.sessionId === 'string' ? report.summary.sessionId : id.split('#')[0]
-    const saved = db.saveReport({ id, notes, summary: report.summary }, sessionId)
-
-    db.logAction({ actor: toActor(trainer), detail: id, kind: 'report.notes', sessionId })
-    sendJson(response, 200, { run: toRunSummary(saved) })
-  }
-
   // Past runs and progress. Trainers see everyone; a trainee sees only their own.
   async function handleHistoryRoute(request: IncomingMessage, response: ServerResponse, method: string, url: URL, user: PublicUser) {
     const isTrainer = user.role === 'trainer'
     const traineeId = isTrainer ? url.searchParams.get('trainee') : user.id
 
     if (method === 'POST' && url.pathname.startsWith('/api/history/') && url.pathname.endsWith('/notes')) {
-      await handleRunNotes(request, response, decodeURIComponent(url.pathname.slice('/api/history/'.length, -'/notes'.length)), user)
+      await handleNotesWrite(request, response, user, decodeURIComponent(url.pathname.slice('/api/history/'.length, -'/notes'.length)))
       return true
     }
 
@@ -495,7 +638,19 @@ export function createRoutes(
     try {
       const user = auth.authenticate(readToken(request, url))
 
+      // An account that must choose a new password first (the first sign-in
+      // rule) can only do that, see who it is, or sign out.
+      if (user?.mustChangePassword && !PASSWORD_CHANGE_ROUTES.has(`${method} ${url.pathname}`)) {
+        throw new RequestError('Choose a new password first.', 403)
+      }
+
       if (await handleAccountRoute(request, response, method, url.pathname, user)) {
+        return
+      }
+
+      // The server's time: every screen sets its clock by it (src/serverClock.ts).
+      if (method === 'GET' && url.pathname === '/api/time') {
+        sendJson(response, 200, { serverNow: serverNowMs() })
         return
       }
 
@@ -538,6 +693,10 @@ export function createRoutes(
             clients: store.realtime.clientCount,
             hasSession: Boolean(current),
             joinedScreens: current ? Object.keys(current.session.sessionMeta.screens ?? {}).length : 0,
+            // This server's build and the app's it serves: one id when both
+            // come from one host build (scripts/build-host.mjs).
+            appBuild: readAppBuild(),
+            build: SERVER_BUILD,
             service: 'sbs-occ-session-backend',
             sessionCode: current?.session.sessionMeta.code ?? null,
             sessionId: current?.id ?? null,
@@ -571,9 +730,14 @@ export function createRoutes(
         case 'GET /api/session/events': {
           const subscribed = sessionParam ? managed : null
           const sourceId = url.searchParams.get('sourceId')
+          const shared = sourceId?.startsWith('shared-') ? sourceId : null
+
+          if (shared) {
+            openSharedStream(shared)
+          }
 
           store.realtime.open(request, response, {
-            onClose: sourceId ? () => store.releaseSimulation(sourceId) : undefined,
+            onClose: shared ? () => closeSharedStream(shared) : sourceId ? () => store.closeScreen(sourceId) : undefined,
             sourceId: sourceId ?? 'browser',
             subscribedSessionId: subscribed?.id ?? null,
             userId: user?.id ?? null,
@@ -591,11 +755,29 @@ export function createRoutes(
         case 'POST /api/session/commands':
           await handleCommand(request, response, user!)
           return
-        case 'POST /api/session/screens':
-          await handleScreenJoin(request, response, requireSession(managed ?? followed(user)))
+        case 'POST /api/session/commands/settle':
+          await handleSettle(request, response, user!)
           return
+        case 'POST /api/session/screens':
+          await handleScreenJoin(request, response, requireSession(managed ?? followed(user)), user)
+          return
+        // A window closed or left its monitor page (OCC-08): it shows as closed at
+        // once, as when its own event stream closed before streams were shared.
+        // Only the account the window reported in as may close it.
+        case 'POST /api/session/screens/closed': {
+          const sourceId = optionalString((await readJsonBody(request)).sourceId)
+          const outcome = sourceId ? store.closeScreenAs(sourceId, requireUser(user).id) : 'unknown'
+
+          if (outcome === 'not_yours') {
+            sendJson(response, 403, { error: 'not_your_window', message: 'That window is not yours.' })
+            return
+          }
+
+          sendJson(response, 200, { closed: outcome === 'closed', ok: true })
+          return
+        }
         case 'POST /api/session/simulation':
-          await handleSimulationClaim(request, response, requireSession(managed ?? followed(user)))
+          await handleSimulationClaim(request, response, requireSession(managed ?? followed(user)), user)
           return
         case 'POST /api/session/monitor-launches':
           await handleMonitorLaunch(request, response, requireSession(managed ?? followed(user)))
@@ -609,13 +791,24 @@ export function createRoutes(
           requireTrainer(user)
           sendJson(response, 200, { report: managed ? { id: store.reportId(managed), summary: store.buildReportSummary(managed) } : null })
           return
+        case 'GET /api/reports/notes': {
+          requireTrainer(user)
+          const runId = url.searchParams.get('run')
+
+          if (!runId) {
+            throw new RequestError('Expected a run.', 400)
+          }
+
+          sendJson(response, 200, store.getRunNotes(runId))
+          return
+        }
         case 'GET /api/reports':
           requireTrainer(user)
           sendJson(response, 200, { reports: db.listReports() })
           return
         case 'POST /api/reports':
           requireTrainer(user)
-          await handleReportArchive(request, response, user!)
+          await handleNotesWrite(request, response, user!)
           return
         // Phase 1 accepted whole sessions from browsers; the server is now the only writer.
         case 'PUT /api/session':

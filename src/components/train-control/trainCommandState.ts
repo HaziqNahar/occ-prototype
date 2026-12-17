@@ -50,6 +50,12 @@ export function getTrainDoorFaultDisplayValue(state: TrainDoorFailureState) {
     : 'YES'
 }
 
+// A door fault the doors cannot close from: they stay open until confirmed
+// closed/locked or isolated.
+export function isTrainDoorFaultKeepingDoorsOpen(state: TrainDoorFailureState) {
+  return state === 'FAULT_ALARM' || state === 'CYCLE_DOOR_REQUESTED' || state === 'ISOLATION_REQUIRED'
+}
+
 export function getTrainDoorSummaryStatus(state: TrainDoorFailureState) {
   switch (state) {
     case 'FAULT_ALARM':

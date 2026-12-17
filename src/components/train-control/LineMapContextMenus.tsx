@@ -1,3 +1,4 @@
+import { UNAVAILABLE_REASON } from '../../commandResult'
 import { useState } from 'react'
 import { getTrainReadinessDisplayValue, platformData } from '../../screens/line-map/model'
 import type { TrainState } from '../../types'
@@ -162,8 +163,8 @@ export function TrainAuxiliaryPanel({
           <output>{meta.status}</output>
         </label>
         <div className="line-map-popup-actions">
-          <button type="button">Help</button>
-          <button type="button">{view === 'pec-reset' ? 'Request' : 'OK'}</button>
+          <button disabled title={UNAVAILABLE_REASON} type="button">Help</button>
+          <button disabled title={UNAVAILABLE_REASON} type="button">{view === 'pec-reset' ? 'Request' : 'OK'}</button>
           <button type="button" onClick={onClose}>Close</button>
         </div>
       </div>

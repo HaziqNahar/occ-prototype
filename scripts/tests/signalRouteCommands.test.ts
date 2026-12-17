@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createInitialSession } from '../../src/sessionState'
-import type { LineMapRouteSegmentStatus, LineMapRuntimeState, TrainState } from '../../src/types'
+import type { TrainState } from '../../src/types'
 import {
   lowerSignals,
   upperSignals,
@@ -16,8 +16,6 @@ import { getSignalRouteSetLabels } from '../../src/screens/line-map/signalRouteS
 import {
   applySignalRouteSetSession,
   applySignalRouteUnsetSession,
-  createSignalRouteSetOverrideSegments,
-  createSignalRouteUnsetOverrideSegments,
   getSignalRouteTargetTrain,
   getSignalRouteStatusText,
   getSignalRouteTargetTrainForSession,
@@ -41,18 +39,6 @@ function train(id: string, overrides: Partial<TrainState> = {}): TrainState {
     x: 0,
     y: 0,
     ...overrides,
-  }
-}
-
-function routeState(
-  segmentId: string,
-  status: LineMapRouteSegmentStatus = 'SET',
-): LineMapRuntimeState['routeSegments'][string] {
-  return {
-    segmentId,
-    status,
-    trainId: '312',
-    updatedAt: 1,
   }
 }
 
@@ -93,58 +79,31 @@ function routeState(
   assert.equal(hasSignalRouteCommand(signal('S709'), 'Route R700_608'), false)
 }
 
+// Define Route → Set and Unset on the session: the route's own rails.
 {
-  const setSegments = createSignalRouteSetOverrideSegments(
-    {},
-    signal('S704'),
-    'Route R704_700',
-    { id: '312' },
-  )
+  const setSession = applySignalRouteSetSession({ ...createInitialSession(), selectedTrainId: '312' }, signal('S704'), 'Route R704_700')
+  const setSegments = setSession.lineMap.routeSegments
 
   assert.equal(setSegments[S704_ROUTE_STATE_SEGMENT_ID].status, 'SET')
   S704_REAL_ROUTE_SEGMENT_IDS.forEach((segmentId) => {
     assert.equal(setSegments[segmentId].status, 'SET')
   })
 
-  const unsetSegments = createSignalRouteUnsetOverrideSegments(
-    setSegments,
-    signal('S704'),
-    'Route R704_700',
-  )
+  const unsetSegments = applySignalRouteUnsetSession(setSession, signal('S704'), 'Route R704_700').lineMap.routeSegments
 
-  assert.equal(unsetSegments[S704_ROUTE_STATE_SEGMENT_ID], undefined)
+  assert.notEqual(unsetSegments[S704_ROUTE_STATE_SEGMENT_ID]?.status, 'SET')
   S704_REAL_ROUTE_SEGMENT_IDS.forEach((segmentId) => {
-    assert.equal(unsetSegments[segmentId].status, 'UNSET')
+    assert.notEqual(unsetSegments[segmentId]?.status, 'SET')
   })
 }
 
 {
-  const setSegments = createSignalRouteSetOverrideSegments(
-    {},
-    signal('S702'),
-    'Route R702_608',
-    { id: '312' },
-  )
+  const setSegments = applySignalRouteSetSession({ ...createInitialSession(), selectedTrainId: '312' }, signal('S702'), 'Route R702_608').lineMap.routeSegments
 
   assert.equal(setSegments[S702_R702_608_ROUTE_STATE_SEGMENT_ID].status, 'SET')
   S702_R702_608_REAL_ROUTE_SEGMENT_IDS.forEach((segmentId) => {
     assert.equal(setSegments[segmentId].status, 'SET')
   })
-}
-
-{
-  const current = {
-    unrelated: routeState('unrelated'),
-  }
-
-  assert.strictEqual(
-    createSignalRouteSetOverrideSegments(current, signal('S709'), 'Route R700_608', { id: '312' }),
-    current,
-  )
-  assert.strictEqual(
-    createSignalRouteUnsetOverrideSegments(current, signal('S709'), 'Route R700_608'),
-    current,
-  )
 }
 
 {
@@ -182,4 +141,27 @@ function routeState(
   assert.equal(getSignalRouteStatusText({ ...row, lastCommand: { kind: 'Unfleet', routeLabel: 'Route R613_621' }, routeSet: true }), 'Route Unfleet\nCommand successful')
   assert.equal(getSignalRouteStatusText({ ...row, fleetStatus: 'Fleet', lastCommand: { kind: 'Fleet', routeLabel: 'Route R613_621' }, routeSet: true }), 'Route Fleet\nCommand successful')
   assert.equal(getSignalRouteStatusText({ ...row, lastCommand: { kind: 'Fleet', routeLabel: 'Route R613_621' }, routeSet: true }), '', 'fleet not yet shown')
+}
+
+// After Unset, a route's crossover legs read unset (yellow), not set (white) and
+// not blank; Unset of the S700 and S701 routes leaves no S610 legs set.
+{
+  const setSession = applySignalRouteSetSession({ ...createInitialSession(), selectedTrainId: '312' }, signal('S608'), 'Route R608_602')
+
+  assert.equal(setSession.lineMap.routeSegments['rail-P606']?.status, 'SET')
+  assert.equal(applySignalRouteUnsetSession(setSession, signal('S608'), 'Route R608_602').lineMap.routeSegments['rail-P606']?.status, 'UNSET')
+}
+
+for (const [signalLabel, routeLabel] of [['S700', 'Route R700_610'], ['S701', 'Route R701_709']]) {
+  const setSession = applySignalRouteSetSession({ ...createInitialSession(), selectedTrainId: '312' }, signal(signalLabel), routeLabel)
+  const unset = applySignalRouteUnsetSession(setSession, signal(signalLabel), routeLabel).lineMap.routeSegments
+
+  ;['rail-652', 'rail-650', 'rail-P606', 'rail-614', 'rail-P610', 'rail-P615'].forEach((segmentId) => {
+    assert.notEqual(unset[segmentId]?.status, 'SET', `${routeLabel}: ${segmentId} stays set after Unset`)
+  })
+  if (routeLabel === 'Route R700_610') {
+    ;['rail-P700', 'rail-P701'].forEach((segmentId) => {
+      assert.equal(unset[segmentId]?.status, 'UNSET', `${routeLabel}: ${segmentId} reads unset`)
+    })
+  }
 }

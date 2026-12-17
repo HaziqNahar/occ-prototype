@@ -1,33 +1,12 @@
 import assert from 'node:assert/strict'
+import { getUatTemplates, scenarioTemplates } from '../../src/scenarioLibrary'
 import { createInitialSession } from '../../src/sessionState'
 import {
-  applyScenarioStep,
   completeScenarioTask,
   getScenarioStepBlocker,
   updateScenarioTask,
   upsertTimetableRow,
 } from '../../src/scenarioWorkflow'
-import type { LineMapRouteSegmentStatus, LineMapRuntimeState, TrainState } from '../../src/types'
-
-function updateLineMapRouteState(
-  lineMap: Partial<LineMapRuntimeState> | undefined,
-  train: Pick<TrainState, 'id'>,
-  status: LineMapRouteSegmentStatus,
-): LineMapRuntimeState {
-  return {
-    layoutVersion: lineMap?.layoutVersion ?? 1,
-    platformDoorStates: lineMap?.platformDoorStates ?? {},
-    routeSegments: {
-      ...(lineMap?.routeSegments ?? {}),
-      [`scenario-${train.id}`]: {
-        segmentId: `scenario-${train.id}`,
-        status,
-        trainId: train.id,
-        updatedAt: 1,
-      },
-    },
-  }
-}
 
 {
   const rows = upsertTimetableRow([], '317', 'H>')
@@ -43,25 +22,6 @@ function updateLineMapRouteState(
 
   assert.equal(tasks.selectTrain, true)
   assert.equal(tasks.ackAlarm, false)
-}
-
-{
-  const initial = createInitialSession()
-  const stepOne = applyScenarioStep(initial, 1, { updateLineMapRouteState })
-  const train317 = stepOne.trains.find((train) => train.id === '317')
-
-  assert.equal(stepOne.scenarioMode, 'RUNNING')
-  assert.equal(stepOne.scenarioStep, 1)
-  assert.equal(stepOne.scenarioTasks.selectTrain, true)
-  assert.equal(train317?.status, 'HOLD')
-}
-
-{
-  const initial = createInitialSession()
-  const stepThree = applyScenarioStep(initial, 3, { updateLineMapRouteState })
-
-  assert.equal(stepThree.scenarioTasks.setRoute, true)
-  assert.equal(stepThree.lineMap.routeSegments['scenario-317'].status, 'SET')
 }
 
 {
@@ -87,4 +47,13 @@ function updateLineMapRouteState(
 
   assert.equal(result.allowed, false)
   assert.equal(result.next.scenarioNotice.tone, 'warning')
+}
+
+// The trainer's list for UAT: Manual train launch, Train Withdrawal, Train Door Fault (its door fault only).
+{
+  const shown = getUatTemplates(scenarioTemplates.filter((template) => template.trainingScenarioKind))
+
+  assert.deepEqual(shown.map((template) => template.title), ['Manual train launch', 'Train Withdrawal', 'Train Door Fault'])
+  assert.deepEqual(shown[0].incidents, ['AM peak', 'PM peak'])
+  assert.deepEqual(shown[2].incidents, ['Door fault'])
 }

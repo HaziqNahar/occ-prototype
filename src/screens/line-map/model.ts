@@ -25,6 +25,20 @@ export const MAP_WORLD_WIDTH = MAP_SECTION_OFFSETS.section04 + MONITOR_WIDTH
 export const DEFAULT_LINE_MAP_PAN = MAP_SECTION_OFFSETS.section03
 export const MAP_PAN_STEP = MONITOR_WIDTH
 export const MAP_PAN_MAX = LINE_MAP_END_X - MONITOR_WIDTH
+
+// The Line Map window fills the browser width at the same scale (Haziq,
+// 17 Dec 2026), so it shows viewWidth map units, never fewer than the
+// monitor's 1275. Panning stops where the right edge meets the line's end.
+export function getLineMapPanMax(viewWidth: number) {
+  return Math.max(0, LINE_MAP_END_X - Math.max(MONITOR_WIDTH, viewWidth))
+}
+
+// The layout pages the arrows step through, cut at the last reachable pan.
+export function getLineMapPanStops(viewWidth: number): readonly number[] {
+  const panMax = getLineMapPanMax(viewWidth)
+
+  return [...new Set(LINE_VIEWPORT_PANS.map((pan) => Math.min(pan, panMax)))]
+}
 export const DEFAULT_TRAIN_READINESS_MODE: TrainReadinessMode = 'MAINLINE_SERVICE'
 
 const MIDDLE_TURNBACK_TRACK_TOP_Y = 335
@@ -509,6 +523,12 @@ const RAIL_EDGE_X = {
     right: s.section03 + 410,
   },
   'rail-522': {
+    left: s.section03 + 444,
+    right: s.section03 + 474,
+  },
+  // NB (upper) block under the 525 label, Line 03 (SER to SKG): its own id so
+  // it is never one block with SB 522 below it.
+  'rail-525': {
     left: s.section03 + 444,
     right: s.section03 + 474,
   },
@@ -1651,6 +1671,27 @@ export const translucentTrackGuides = [
     ],
     tone: 'yellow',
   },
+  // Track 1115 between P1101 and P1102: without it a route over this crossover
+  // showed a gap (railVisualState.ts, resolvePgc1115CrossoverPaint).
+  {
+    id: 'pgc-1115-p1101-p1102-guide',
+    railIds: ['rail-1115'],
+    from: [s.section04 + 634, 302],
+    to: [s.section04 + 655, 380],
+    flatCaps: true,
+    segmentPolygons: [
+      {
+        polygonPoints: [
+          [s.section04 + 640, 302],
+          [s.section04 + 661, 380],
+          [s.section04 + 649, 380],
+          [s.section04 + 628, 302],
+        ],
+        edgePolygonPoints: makeSlantedTrackEdgePoints([s.section04 + 634, 302], [s.section04 + 655, 380]),
+      },
+    ],
+    tone: 'yellow',
+  },
 ] as const
 
 export const staticTrackPieces = [
@@ -2195,7 +2236,8 @@ export const shapedUpperTrackPieces = [
   },
   {
     id: 'bgk-rt2-right-edge',
-    railId: 'rail-RT2-edge',
+    // Track 609 to the right of the RT2 crossing (the 609 label sits on it).
+    railId: 'rail-609',
     points: [
       [s.section03 + 821, 215],
       [s.section03 + 865, 215],
@@ -2592,7 +2634,7 @@ export const upperTrackPieces = [
   { x: s.section03 + 323, width: 30, state: 'set', railId: 'rail-519' },
   { x: s.section03 + 355, width: 55, state: 'set', railIds: ['rail-518', 'rail-521'] },
   { x: s.section03 + 412, width: 30, state: 'set' },
-  { x: s.section03 + 444, width: 30, state: 'set', railId: 'rail-522' },
+  { x: s.section03 + 444, width: 30, state: 'set', railId: 'rail-525' },
   { x: s.section03 + 476, width: 39, state: 'set' },
   { x: s.section03 + 517, width: 69, state: 'set', railId: 'rail-603' },
   blockedBySlantedTrack(s.section03 + 588, 99, 'set'),
@@ -3085,7 +3127,7 @@ const schematicAnnotationDefinitions = [
   { x: s.section04 + 493, y: 211, label: '1103' },
   { x: s.section04 + 589, y: 211, label: '1105' },
   { x: s.section04 + 690, y: 211, label: '1107' },
-  { x: s.section04 + 632, y: 342, label: '1115' },
+  { x: s.section04 + 612, y: 342, label: '1115' },
   { x: s.section04 + 791, y: 211, label: '1109' },
   { x: s.section04 + 859, y: 211, label: '1111' },
   { x: s.section04 + 927, y: 211, label: '1113' },

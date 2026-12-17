@@ -1,25 +1,13 @@
-import { prependAlarmRows } from './alarmAcknowledgement'
 import { appendScenarioEvidence, createScenarioEvidence } from './scenario'
-import {
-  initialScenarioNotice,
-  initialScenarioTasks,
-  updateSessionLifecycle,
-} from './sessionState'
-import { createLineMapRuntimeState } from './screens/line-map/lineMapRuntimeState'
+import { initialScenarioTasks } from './sessionState'
 import type {
   AlarmSummaryRow,
-  CycleMode,
-  LineMapRouteSegmentStatus,
-  LineMapRuntimeState,
   MonitorAlarmRow,
   OccSessionState,
   ScenarioNoticeTone,
   ScenarioTaskId,
   ScenarioTaskState,
   TimetableRow,
-  TrainDoorFailureState,
-  TrainState,
-  TrainStatus,
 } from './types'
 
 export const scenarioSteps = [
@@ -103,14 +91,6 @@ export function getScenarioTaskEvidenceLabel(taskId: ScenarioTaskId) {
   return scenarioTaskEvidenceLabels[taskId]
 }
 
-type ApplyScenarioStepOptions = {
-  updateLineMapRouteState: (
-    lineMap: Partial<LineMapRuntimeState> | undefined,
-    train: Pick<TrainState, 'id'>,
-    status: LineMapRouteSegmentStatus,
-  ) => LineMapRuntimeState
-}
-
 function createLiveTimetableRow(trainId: string, state: string): TimetableRow {
   return {
     state,
@@ -142,25 +122,14 @@ export function upsertTimetableRow(rows: TimetableRow[], trainId: string, state:
   ))
 }
 
+// A new monitor or alarm row has no time yet: the server stamps it once, in
+// lesson time, when the change is finished (session-commands/stamps.ts).
 export function formatScenarioTime() {
-  const now = new Date()
-  const day = String(now.getDate()).padStart(2, '0')
-  const month = String(now.getMonth() + 1).padStart(2, '0')
-  const hours = String(now.getHours()).padStart(2, '0')
-  const minutes = String(now.getMinutes()).padStart(2, '0')
-  const seconds = String(now.getSeconds()).padStart(2, '0')
-
-  return `${day}/${month} ${hours}:${minutes}:${seconds}`
+  return ''
 }
 
 export function formatAlarmSummaryTimestamp(time: string) {
-  if (/^\d{2}\/\d{2}\/\d{2}\s/.test(time)) {
-    return time
-  }
-
-  const year = String(new Date().getFullYear()).slice(-2)
-
-  return time.replace(/^(\d{2}\/\d{2})\s/, `$1/${year} `)
+  return time
 }
 
 export function createMonitorEvent(
@@ -277,8 +246,7 @@ export function rejectScenarioAction(
     ...withScenarioNotice(current, text, 'warning'),
     evidenceLog: appendScenarioEvidence(
       current.evidenceLog,
-      // An out-of-order step: a scoring error (assessment.ts).
-      { ...createScenarioEvidence(source, 'Action rejected', 'rejected', text), scoringError: true },
+      createScenarioEvidence(source, 'Action rejected', 'rejected', text),
     ),
     eventRows: [event, ...current.eventRows].slice(0, 4),
   }
@@ -307,11 +275,6 @@ export function completeScenarioTask(
         current.evidenceLog,
         createScenarioEvidence(source, scenarioTaskEvidenceLabels[taskId], 'accepted', successText),
       ),
-      scenarioMode: taskId === 'completeScenario' ? 'COMPLETE' : current.scenarioMode === 'COMPLETE' ? 'COMPLETE' : 'RUNNING',
-      sessionMeta: updateSessionLifecycle(
-        current.sessionMeta,
-        taskId === 'completeScenario' ? 'COMPLETE' : 'RUNNING',
-      ),
       scenarioStep: Math.max(current.scenarioStep, scenarioTaskStep[taskId]),
       scenarioTasks: updateScenarioTask(current.scenarioTasks, taskId),
     },
@@ -333,116 +296,3 @@ export function getScenarioStepBlocker(current: OccSessionState, nextStep: numbe
 
   return ''
 }
-
-export function applyScenarioStep(
-  current: OccSessionState,
-  step: number,
-  { updateLineMapRouteState }: ApplyScenarioStepOptions,
-): OccSessionState {
-  const scenarioStep = Math.min(step, scenarioSteps.length - 1)
-  const trainId = '317'
-  let status: TrainStatus = 'RUN'
-  let cycleMode: CycleMode = 'NONE'
-  let timetableState = '>'
-  let event = createMonitorEvent(trainId, 'Trainer scenario ready: Train launch and withdrawal', 'READY', 'yellow')
-  let summaryTone: AlarmSummaryRow['tone'] = 'yellow'
-  let scenarioTasks = { ...initialScenarioTasks, ...current.scenarioTasks }
-  let doorFailureState: TrainDoorFailureState | undefined
-
-  if (scenarioStep === 1) {
-    status = 'HOLD'
-    timetableState = 'H>'
-    event = createMonitorEvent(trainId, 'Trainer scenario started: Train 317 launch / withdrawal hold', 'HOLD', 'red')
-    summaryTone = 'red'
-    scenarioTasks = updateScenarioTask(scenarioTasks, 'selectTrain')
-  }
-
-  if (scenarioStep === 2) {
-    status = 'HOLD'
-    timetableState = 'H>'
-    event = createMonitorEvent(trainId, 'Trainer injected alarm: Train 317 door fault pending', 'YES', 'red')
-    summaryTone = 'red'
-    doorFailureState = 'FAULT_ALARM'
-  }
-
-  if (scenarioStep === 3) {
-    status = 'WAIT'
-    timetableState = 'R'
-    event = createMonitorEvent(trainId, 'Instructor command: Train 317 route selected', 'WAIT', 'yellow')
-    scenarioTasks = updateScenarioTask(scenarioTasks, 'setRoute')
-  }
-
-  if (scenarioStep === 4) {
-    status = 'RUN'
-    cycleMode = 'AUTO'
-    timetableState = '>'
-    event = createMonitorEvent(trainId, 'Instructor command: Train 317 dispatch', 'RUN', 'yellow')
-    scenarioTasks = updateScenarioTask(updateScenarioTask(scenarioTasks, 'setRoute'), 'dispatchTrain')
-  }
-
-  if (scenarioStep === 5) {
-    status = 'RUN'
-    cycleMode = 'AUTO'
-    timetableState = '>'
-    event = createMonitorEvent(trainId, 'Scenario complete: Train 317 launch / withdrawal response recorded', 'COMPLETE', 'yellow')
-    scenarioTasks = {
-      ...scenarioTasks,
-      completeScenario: true,
-      dispatchTrain: true,
-      selectTrain: true,
-      setRoute: true,
-    }
-  }
-
-  const shouldAddEvent = scenarioStep > current.scenarioStep || current.scenarioMode === 'IDLE'
-
-  return {
-    ...current,
-    alarmSummaryRows: shouldAddEvent
-      ? prependAlarmRows([createSummaryEvent(event, summaryTone)], current.alarmSummaryRows)
-      : current.alarmSummaryRows,
-    cycleMode,
-    eventRows: shouldAddEvent ? [event, ...current.eventRows].slice(0, 4) : current.eventRows,
-    lineMap: scenarioStep === 0
-      ? createLineMapRuntimeState()
-      : scenarioStep >= 3
-        ? updateLineMapRouteState(current.lineMap, { id: trainId }, scenarioStep >= 4 ? 'DISPATCHED' : 'SET')
-        : current.lineMap,
-    evidenceLog: shouldAddEvent
-      ? appendScenarioEvidence(
-        current.evidenceLog,
-        createScenarioEvidence(
-          'IOS Scenario Control',
-          scenarioSteps[scenarioStep]?.title ?? 'Scenario step',
-          scenarioStep === scenarioSteps.length - 1 ? 'accepted' : 'info',
-          scenarioSteps[scenarioStep]?.text ?? 'Scenario step updated.',
-        ),
-      )
-      : current.evidenceLog,
-    scenarioMode: scenarioStep === 0 ? 'IDLE' : scenarioStep === scenarioSteps.length - 1 ? 'COMPLETE' : 'RUNNING',
-    sessionMeta: updateSessionLifecycle(
-      current.sessionMeta,
-      scenarioStep === 0 ? 'CREATED' : scenarioStep === scenarioSteps.length - 1 ? 'COMPLETE' : 'RUNNING',
-    ),
-    scenarioNotice: {
-      text: scenarioSteps[scenarioStep]?.text ?? initialScenarioNotice.text,
-      tone: scenarioStep === scenarioSteps.length - 1 ? 'success' : 'info',
-    },
-    scenarioStep,
-    scenarioTasks,
-    selectedTrainId: trainId,
-    timetableRows: upsertTimetableRow(current.timetableRows, trainId, timetableState),
-    trains: current.trains.map((train) => (
-      train.id === trainId
-        ? {
-            ...train,
-            status,
-            ...(doorFailureState ? { doorFailureState } : {}),
-          }
-        : train
-    )),
-  }
-}
-
-// Submit golden-path actions to the backend validator. If the local backend is
-// down, the fallback keeps the same UI reducer path working.

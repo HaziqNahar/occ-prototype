@@ -1,0 +1,278 @@
+/* One run's record (RunRecord.tsx): the Report and a History run alike.
+   Wide (the Report on a desktop): the run on the left, the notes on the
+   right, always in view. Narrow (the History panel): one column, notes
+   second. Flat: one surface per part on the page, none inside the panel. */
+
+.run-record {
+  display: grid;
+  gap: 14px;
+  container-type: inline-size;
+}
+
+.run-record-grid {
+  display: grid;
+  gap: 14px;
+  align-items: start;
+}
+
+@container (min-width: 980px) {
+  .run-record-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(360px, 0.75fr);
+    grid-template-areas:
+      "head notes"
+      "discuss notes"
+      "steps notes"
+      "actions notes"
+      "rest notes";
+  }
+
+  .run-record-grid > .run-record-head { grid-area: head; }
+  .run-record-grid > .run-notes {
+    position: sticky;
+    top: 12px;
+    grid-area: notes;
+  }
+  .run-record-grid > .report-discuss { grid-area: discuss; }
+  .run-record-grid > .run-record-fold:nth-of-type(1) { grid-area: steps; }
+  .run-record-grid > .run-record-fold:nth-of-type(2) { grid-area: actions; }
+}
+
+/* On the Report page each part is one outlined area on the page colour;
+   nothing inside it has a fill of its own (R17). */
+.app-shell .report-shell .run-record-grid > * {
+  margin: 0;
+  border: 1px solid var(--shell-border-strong, rgba(148, 163, 184, 0.3));
+  border-radius: 12px;
+  padding: 16px 18px;
+  background: transparent;
+}
+
+/* In the History panel: no boxes, thin rules between parts. */
+.side-panel .run-record-grid > * + * {
+  border-top: 1px solid var(--shell-border-strong, rgba(148, 163, 184, 0.3));
+  padding-top: 14px;
+}
+
+.run-record-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.app-shell .run-record-head .report-result {
+  min-width: 112px;
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+
+.run-record-head .report-result span {
+  font-size: 20px;
+  white-space: nowrap;
+  letter-spacing: 0.02em;
+}
+
+.run-record-id {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.run-record-title {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.25;
+}
+
+.run-record-reason {
+  margin: 0;
+  color: var(--shell-text);
+  font-size: 14px;
+}
+
+.run-record-reason.is-fail {
+  color: #fca5a5;
+}
+
+/* Notices are outlined in their colour: no stripe, no fill. */
+.run-record-notice {
+  display: grid;
+  gap: 6px;
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+
+.run-record-notice p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+}
+
+.run-record-fold > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.run-record-fold[open] > summary {
+  margin-bottom: 10px;
+}
+
+.run-record-actions tr.is-refused td {
+  color: #fca5a5;
+}
+
+/* Trainer notes (RunNotes.tsx). */
+.run-notes {
+  display: grid;
+  gap: 10px;
+}
+
+.run-notes-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.run-notes-head h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+/* The notes' state (Draft, Not signed, Signed, Changed after sign-off)
+   carries meaning: its colour and an outline of it, no fill. */
+.run-notes-status {
+  border: 1px solid #6b7c96;
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--shell-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.run-notes-status.is-signed {
+  border-color: rgba(74, 222, 128, 0.6);
+  color: #4ade80;
+}
+
+.run-notes-status.is-amended {
+  border-color: rgba(250, 204, 21, 0.6);
+  color: #fde68a;
+}
+
+.run-notes-edit {
+  display: grid;
+  gap: 10px;
+}
+
+.app-shell .run-notes textarea {
+  width: 100%;
+  min-height: 120px;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 10px 12px;
+  font: inherit;
+}
+
+.run-notes .report-notes-actions {
+  margin: 0;
+}
+
+.run-notes-unsaved {
+  color: #fde68a;
+}
+
+.run-notes-conflict {
+  display: grid;
+  gap: 10px;
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.run-notes-conflict p,
+.run-notes-compare {
+  margin: 0;
+}
+
+/* The other words, as plain text under a small label: no box inside. */
+.run-notes-compare {
+  display: grid;
+  gap: 2px;
+}
+
+.notes-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.notes-on-record {
+  display: grid;
+  gap: 10px;
+}
+
+.notes-on-record > div {
+  display: grid;
+  gap: 4px;
+}
+
+.notes-on-record small,
+.run-notes-versions small,
+.run-notes-compare small {
+  color: var(--shell-muted);
+}
+
+.run-notes-versions ol {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.run-notes-versions li {
+  display: grid;
+  gap: 2px;
+}
+
+/* The notes as on record print instead of the editor. */
+.run-notes-print {
+  display: none;
+}
+
+@media print {
+  .run-record,
+  .run-record-grid {
+    display: block !important;
+  }
+
+  .app-shell .report-shell .run-record-grid > *,
+  .side-panel .run-record-grid > * + * {
+    margin: 0 0 10px;
+    border: 0;
+    border-top: 1px solid #999999 !important;
+    padding: 8px 0 0;
+  }
+
+  .run-notes {
+    position: static !important;
+  }
+
+  .run-notes-edit,
+  .run-notes-status,
+  .run-record-notice {
+    display: none !important;
+  }
+
+  .run-notes-print {
+    display: grid !important;
+  }
+
+  .run-record details::details-content {
+    content-visibility: visible;
+    display: block;
+  }
+}

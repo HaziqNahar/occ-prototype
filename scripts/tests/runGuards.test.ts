@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { RunSummary } from '../../src/history'
-import { NO_TRAINEE_REASON, TRAINEE_END_RUN_REASON, TRAINER_END_RUN_REASON } from '../../src/session-commands/runGuards'
+import { NO_TRAINEE_REASON, NOT_STARTED_TRAINEE_REASON, TRAINEE_END_RUN_REASON, TRAINER_END_RUN_REASON } from '../../src/session-commands/runGuards'
 import { startBackend, stopBackend, testTrainee, testTrainer } from './support/backend'
 
 // A run's guardrails, enforced by the server (src/session-commands/runGuards.ts):
@@ -44,6 +44,15 @@ try {
   // With a trainee the run starts, and the trainee cannot leave or be removed.
   assert.equal((await server.command(testTrainee, { code: first.session.sessionMeta.code, type: 'TRAINEE_JOIN' })).body.accepted, true)
   assert.equal((await load('PRACTICE')).body.accepted, true)
+
+  // Loaded, not started: the trainee waits for the trainer's Start.
+  const early = await server.command(testTrainee, { routeLabel: 'Route R655_617', set: true, signalLabel: 'S655', type: 'SIGNAL_ROUTE' })
+
+  assert.equal(early.body.accepted, false)
+  assert.equal(early.body.reason, NOT_STARTED_TRAINEE_REASON)
+  assert.equal((await server.command(testTrainee, { type: 'START_SCENARIO' })).body.accepted, false)
+  assert.equal((await server.command(testTrainer, { type: 'START_SCENARIO' })).body.accepted, true)
+  assert.equal((await server.snapshot()).session.scenarioMode, 'RUNNING')
 
   const leave = await server.command(testTrainee, { traineeId: testTrainee.id!, type: 'TRAINEE_LEAVE' })
   const remove = await server.command(testTrainer, { traineeId: testTrainee.id!, type: 'TRAINEE_LEAVE' })

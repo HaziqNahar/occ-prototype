@@ -23,4 +23,32 @@ export default defineConfig([
       'react-hooks/set-state-in-effect': 'warn',
     },
   },
+  // Reducers do not read a clock (design A.3): the time comes in as `now`, or
+  // from serverNowMs() at the two entry points.
+  {
+    files: [
+      'src/session-commands/**/*.ts',
+      'src/training-scenarios/**/*.ts',
+      'src/scenario.ts',
+      'src/scenarioWorkflow.ts',
+      'src/sessionState.ts',
+      'src/trainingScenarios.ts',
+      'src/alarmAcknowledgement.ts',
+      'src/backgroundAlarms.ts',
+      'src/trainDelay.ts',
+      'server/sessionStore.ts',
+    ],
+    rules: {
+      'no-restricted-syntax': ['error',
+        {
+          selector: "MemberExpression[object.name='Date'][property.name='now']",
+          message: 'Reducers do not read the clock: take `now`, or use serverNowMs() at an entry point.',
+        },
+        {
+          selector: "NewExpression[callee.name='Date'][arguments.length=0]",
+          message: 'Reducers do not read the clock: take `now`, or use serverNowMs() at an entry point.',
+        },
+      ],
+    },
+  },
 ])

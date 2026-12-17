@@ -189,3 +189,9 @@ export function getTrainMarkerDirectionForTimeSelection(
 
   return fallbackDirection
 }
+
+// An arrival needs a station and platform. A departure runs to the Arrival
+// Time set before, or to the station and platform chosen with it; one with
+// neither is not sent, and its dialog stays open and says why (OCC-04).
+export const TRAIN_TIME_AREA_REQUIRED_REASON = 'Choose a station and platform first.'
+export const DEPARTURE_DESTINATION_REQUIRED_REASON = 'Set the Arrival Time first, or choose a station and platform.'

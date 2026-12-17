@@ -3,7 +3,10 @@ import {
   createMonitorEvent,
   createSummaryEvent,
 } from './scenarioWorkflow'
-import { getBaselineTrainState, initialScenarioTasks, updateSessionLifecycle } from './sessionState'
+import { serverNowMs } from './serverTime'
+import { transitionRun } from './session-commands/runState'
+import { finishSessionChange } from './session-commands/stamps'
+import { getBaselineTrainState, initialScenarioTasks } from './sessionState'
 import { clearTrainRecovery } from './training-scenarios/actionNeeded'
 import { normalizeLineMapRuntimeState } from './screens/line-map/lineMapRuntimeState'
 import type {
@@ -23,11 +26,17 @@ import type {
   TrainingScenarioRuntimeEventResult,
 } from './training-scenarios/types'
 import { applyTrainingScenarioProcedure } from './training-scenarios/procedure'
+import { isLaunchLessonTrainHandedOver } from './training-scenarios/launchLesson'
+import { getLessonTrains } from './training-scenarios/lessons'
+import { advanceDoorFaultLesson, markDoorFaultRelease } from './training-scenarios/doorFaultLesson'
+import { advanceTimedLesson } from './training-scenarios/timedLesson'
+import { advanceTrainMovements } from './training-scenarios/trainMovement'
 import {
   revealTrainingScenarioTargetTrain,
 } from './training-scenarios/runtimeState'
 import {
   DEFAULT_FAULT_LOCATION,
+  findFaultPlatformTrain,
   placeFaultTrain,
   resolveFaultText,
 } from './training-scenarios/faultLocation'
@@ -53,12 +62,7 @@ export {
   isTrainingScenarioWorkflowActionComplete,
 } from './training-scenarios/workflowActions'
 export {
-  applyTrainingScenarioTimetableCompletion,
-  applyTrainingScenarioTimetableStep,
-} from './training-scenarios/timetableRuntime'
-export {
   getActiveTrainingScenarioTargetTrainId,
-  getEligibleLaunchScenarioTargetOptions,
   getTrainingScenarioTrainActionDetail,
   isActiveTrainingScenarioTargetTrain,
 } from './training-scenarios/targetSelection'
@@ -85,13 +89,26 @@ export type { TrainingScenarioMessage } from './training-scenarios/procedure'
 export type {
   TrainingScenarioDefinition,
   TrainingScenarioKind,
-  TrainingScenarioLaunchTargetOption,
   TrainingScenarioRuntimeEvent,
   TrainingScenarioRuntimeEventResult,
   TrainingScenarioScore,
   TrainingScenarioTaskDefinition,
   TrainingScenarioWorkflowAction,
 } from './training-scenarios/types'
+
+// The run at the server instant `now`, on lesson time: commanded moves step on
+// (training-scenarios/trainMovement.ts), a timed lesson's trains appear, a
+// missed line ends the run with Fail and the last train done with Pass
+// (timedLesson.ts; doorFaultLesson.ts for the Train Door Fault), and the steps
+// those complete are recorded. The server runs this four times a second and before
+// each command. Unchanged when nothing is due.
+export function advanceTrainingScenarioClock(current: OccSessionState, now: number): OccSessionState {
+  const moved = advanceTrainMovements(current, now)
+  const afterMoves = moved === current || moved.scenarioMode !== 'RUNNING' ? moved : applyTrainingScenarioProcedure(moved)
+  const next = advanceDoorFaultLesson(advanceTimedLesson(afterMoves, now), now)
+
+  return next === afterMoves || next.scenarioMode !== 'RUNNING' ? next : applyTrainingScenarioProcedure(next)
+}
 
 // Fault scenarios have one definition per incident (e.g. EHS activation, PSD obstructed).
 export function findTrainingScenarioDefinition(kind: TrainingScenarioKind, incident?: string) {
@@ -104,24 +121,21 @@ export function findTrainingScenarioDefinition(kind: TrainingScenarioKind, incid
     ?? trainingScenarioDefinitions[1]
 }
 
-export function createTrainingScenarioStartSession(
+// Load: the scenario, its train and its place are chosen and the run waits
+// for Start. Nothing of the incident is shown yet: no alarm, the fault train
+// still runs in the timetable, and the notice does not name the incident.
+export function createTrainingScenarioLoadSession(
   current: OccSessionState,
   kind: TrainingScenarioKind,
   incident?: string,
   options: { faultLocation?: FaultLocation } = {},
-) {
+): OccSessionState {
   const definition = findTrainingScenarioDefinition(kind, incident)
   // Fault scenarios happen at a location: a held train at a station platform.
   const faultLocation = definition.fault || definition.heldAtStation
     ? options.faultLocation ?? DEFAULT_FAULT_LOCATION
     : undefined
   const targetTrainId = faultLocation?.trainId ?? getInitialTrainingScenarioTargetTrainId(current, definition)
-  const displayTargetTrainId = targetTrainId
-    ?? (definition.noTargetTrain
-      ? 'LINE'
-      : definition.kind === 'TRAIN_WITHDRAWAL' || definition.kind === 'TRAIN_LAUNCH'
-        ? 'PENDING'
-        : definition.defaultTargetTrainId)
   // A fault train is not pre-selected: finding it from the alarm is part of the exercise.
   const selectedTrainId = faultLocation
     ? current.selectedTrainId
@@ -129,12 +143,68 @@ export function createTrainingScenarioStartSession(
       ?? (definition.noTargetTrain || definition.kind === 'TRAIN_WITHDRAWAL' || definition.kind === 'TRAIN_LAUNCH'
         ? current.selectedTrainId
         : definition.defaultTargetTrainId)
+  const resolve = (text: string) => resolveFaultText(text, faultLocation)
+
+  return {
+    ...current,
+    activeScenario: {
+      duration: definition.duration,
+      ...(faultLocation ? { faultLocation: { station: faultLocation.station, track: faultLocation.track } } : {}),
+      id: definition.id,
+      incident: definition.incident,
+      target: resolve(definition.target),
+      ...(targetTrainId ? { targetTrainId } : {}),
+      title: definition.title,
+    },
+    evidenceLog: appendScenarioEvidence(
+      [],
+      createScenarioEvidence(
+        'IOS Scenario Control',
+        `${definition.title} loaded`,
+        'info',
+        resolve(definition.objective),
+      ),
+    ),
+    scenarioNotice: {
+      text: `${definition.title} loaded. Wait for your trainer to start the run.`,
+      tone: 'info' as const,
+    },
+    scenarioRevision: (current.scenarioRevision ?? 0) + 1,
+    scenarioStep: 0,
+    scenarioTasks: initialScenarioTasks,
+    selectedTrainId,
+  }
+}
+
+// Start: the incident happens. The scenario train is revealed, a fault train
+// stops at its platform with its fault, the incident alarm is raised and the
+// trainee is told what to do. Every fault scenario is armed here, so the
+// response time counts from the alarm.
+export function armTrainingScenario(current: OccSessionState, now: number): OccSessionState {
+  const definition = getTrainingScenarioDefinition(current.activeScenario.id)
+  const location = current.activeScenario.faultLocation
+  const loadedTargetTrainId = current.activeScenario.targetTrainId
+  // A train already at the fault platform has the fault where it stands: a
+  // second train is never put on its block.
+  const standingTrainId = location && loadedTargetTrainId
+    ? findFaultPlatformTrain(current.trains, { station: location.station, track: location.track, trainId: loadedTargetTrainId })
+    : undefined
+  const targetTrainId = standingTrainId ?? loadedTargetTrainId
+  const faultLocation: FaultLocation | undefined = location && targetTrainId
+    ? { station: location.station, track: location.track, trainId: targetTrainId }
+    : undefined
+  const displayTargetTrainId = targetTrainId
+    ?? (definition.noTargetTrain
+      ? 'LINE'
+      : definition.kind === 'TRAIN_WITHDRAWAL' || definition.kind === 'TRAIN_LAUNCH'
+        ? 'PENDING'
+        : definition.defaultTargetTrainId)
   const injected = injectTrainingScenarioFault(
     revealTrainingScenarioTargetTrain(current.trains, targetTrainId),
     definition,
     targetTrainId,
   )
-  const trains = faultLocation ? placeFaultTrain(injected, faultLocation) : injected
+  const trains = faultLocation ? placeFaultTrain(injected, faultLocation, now) : injected
   const resolve = (text: string) => resolveFaultText(text, faultLocation)
   const armedEvent = createMonitorEvent(
     displayTargetTrainId,
@@ -156,45 +226,34 @@ export function createTrainingScenarioStartSession(
 
   return {
     ...current,
-    activeScenario: {
-      duration: definition.duration,
-      ...(faultLocation ? { faultLocation: { station: faultLocation.station, track: faultLocation.track } } : {}),
-      id: definition.id,
-      incident: definition.incident,
-      target: resolve(definition.target),
-      ...(targetTrainId ? { targetTrainId } : {}),
-      title: definition.title,
-    },
+    ...(standingTrainId ? { activeScenario: { ...current.activeScenario, targetTrainId: standingTrainId } } : {}),
     alarmSummaryRows: [...summaryRows, ...current.alarmSummaryRows].slice(0, 12),
     eventRows: [...events, ...current.eventRows].slice(0, 4),
     evidenceLog: appendScenarioEvidence(
-      [],
-      createScenarioEvidence(
-        'IOS Scenario Control',
-        `${definition.title} armed`,
-        'info',
-        resolve(definition.objective),
-      ),
+      current.evidenceLog,
+      createScenarioEvidence('IOS Scenario Control', `${definition.title} armed`, 'info', resolve(definition.objective)),
     ),
-    scenarioMode: 'RUNNING' as const,
     scenarioNotice: {
       text: getTrainingScenarioArmNotice(definition, faultLocation),
       tone: 'info' as const,
     },
-    scenarioRevision: (current.scenarioRevision ?? 0) + 1,
-    scenarioStep: 0,
-    scenarioTasks: initialScenarioTasks,
-    selectedTrainId,
-    // Each armed scenario is timed from now, not from an earlier scenario.
-    sessionMeta: {
-      ...updateSessionLifecycle(current.sessionMeta, 'RUNNING'),
-      completedAt: undefined,
-      pausedAt: undefined,
-      pausedSeconds: undefined,
-      startedAt: new Date().toISOString(),
-    },
     trains,
   }
+}
+
+// A loaded and started scenario in one go (Load then Start through the run's
+// phase code, rows stamped as the server does), for callers that need a
+// running scenario at once.
+export function createTrainingScenarioStartSession(
+  current: OccSessionState,
+  kind: TrainingScenarioKind,
+  incident?: string,
+  options: { faultLocation?: FaultLocation; now?: number } = {},
+): OccSessionState {
+  const now = options.now ?? serverNowMs()
+  const loaded = transitionRun(createTrainingScenarioLoadSession(current, kind, incident, options), { timedLesson: false, type: 'LOAD' }, { now })
+
+  return finishSessionChange(current, armTrainingScenario(transitionRun(loaded, { type: 'START' }, { now }), now), { now })
 }
 
 // The fault train stops where it is; door faults also put its saloon doors into alarm.
@@ -246,19 +305,17 @@ function getInitialTrainingScenarioTargetTrainId(
   return definition.defaultTargetTrainId
 }
 
-export function resetTrainingScenarioRuntime(current: OccSessionState): OccSessionState {
+// Stop: the run ends and the timetable runs live again. Signal routes clear;
+// timetable trains keep running.
+// Moves, hand-set destinations and routing modes are part of the run: Stop
+// clears them with it. The phase and clock go back by runState's STOP.
+export function resetTrainingScenarioRuntime(current: OccSessionState, now = serverNowMs()): OccSessionState {
   const lineMap = normalizeLineMapRuntimeState(current.lineMap)
-  const activeDefinition = getTrainingScenarioDefinition(current.activeScenario.id)
-  const stagedLaunchTrainId = activeDefinition.kind === 'TRAIN_LAUNCH'
-    ? current.activeScenario.targetTrainId
-    : undefined
-  const preserveLaunchTrainId = shouldPreserveLaunchTrainAfterHandoff(current)
-    ? stagedLaunchTrainId
-    : undefined
-  const selectedTrainId = preserveLaunchTrainId ?? '317'
+  const stopped = transitionRun(current, { type: 'STOP' }, { now })
 
   return {
-    ...current,
+    ...stopped,
+    routeControlModes: {},
     activeScenario: {
       duration: idleTrainingScenarioDefinition.duration,
       id: idleTrainingScenarioDefinition.id,
@@ -267,85 +324,40 @@ export function resetTrainingScenarioRuntime(current: OccSessionState): OccSessi
       title: idleTrainingScenarioDefinition.title,
     },
     evidenceLog: [],
-    scenarioMode: 'IDLE',
     scenarioNotice: {
       text: 'Scenario runtime reset. Signal routes cleared and timetable state preserved.',
       tone: 'info',
     },
     scenarioRevision: (current.scenarioRevision ?? 0) + 1,
-    selectedTrainId,
+    selectedTrainId: '317',
     scenarioStep: 0,
     scenarioTasks: initialScenarioTasks,
-    sessionMeta: updateSessionLifecycle(current.sessionMeta, 'CREATED'),
     lineMap: {
       ...lineMap,
       routeSegments: {},
     },
     routeFleetStatuses: {},
-    trains: resetTrainingScenarioTrainCommandState(current.trains, stagedLaunchTrainId, preserveLaunchTrainId, current.timetableName),
+    trains: resetTrainingScenarioTrainCommandState(current, getLessonTrains(current).map((train) => train.trainId)),
   }
 }
 
-function shouldPreserveLaunchTrainAfterHandoff(current: OccSessionState) {
-  const definition = getTrainingScenarioDefinition(current.activeScenario.id)
-  const trainId = current.activeScenario.targetTrainId
-
-  if (definition.kind !== 'TRAIN_LAUNCH' || !trainId) {
-    return false
-  }
-
-  const train = current.trains.find((item) => item.id === trainId)
-
-  return Boolean(
-    train
-    && train.lineMapVisible
-    && (
-      train.timetablePlayback
-      || train.occupancySegmentId === 'rail-617'
-      || current.scenarioTasks.completeScenario
-    ),
-  )
-}
-
-function resetTrainingScenarioTrainCommandState(
-  trains: readonly TrainState[],
-  stagedLaunchTrainId?: string,
-  preserveLaunchTrainId?: string,
-  timetableName?: OccSessionState['timetableName'],
-): TrainState[] {
-  return trains.map((train) => {
-    const shouldPreserveLaunchTrain = preserveLaunchTrainId === train.id
-    const shouldClearStagedLaunchTrain = (
-      stagedLaunchTrainId === train.id
-      && !shouldPreserveLaunchTrain
-      && train.timetablePlayback === false
-    )
-    // The launch train started at train and schedule number 0; it gets its roster numbers back.
-    const baselineLaunchTrain = shouldClearStagedLaunchTrain && timetableName
-      ? getBaselineTrainState(timetableName, train.id)
-      : undefined
-
-    return {
+// A lesson train not yet handed over to the timetable (a withdrawal train is
+// never handed over) leaves the map and gets
+// its roster train and schedule numbers back (it was launched as 0 / 0). One
+// handed over at SKG NB stays and runs on as its timetable service.
+function resetTrainingScenarioTrainCommandState(current: OccSessionState, launchTrainIds: readonly string[]): TrainState[] {
+  return current.trains.map((train) => {
+    const launchTrain = launchTrainIds.includes(train.id)
+    const handedOver = launchTrain && (train.timetablePlayback === true || isLaunchLessonTrainHandedOver(current, train.id))
+    const clearLaunchTrain = launchTrain && !handedOver
+    const baselineLaunchTrain = clearLaunchTrain ? getBaselineTrainState(current.timetableName, train.id) : undefined
+    const next: TrainState = {
       ...clearTrainRecovery(train),
       ...(baselineLaunchTrain
         ? { scheduleNumber: baselineLaunchTrain.scheduleNumber, trainNumber: baselineLaunchTrain.trainNumber }
         : {}),
-      ...(shouldPreserveLaunchTrain
-        ? {
-            isMoving: false,
-            lineMapVisible: true,
-            status: 'WAIT' as const,
-            timetablePlayback: true,
-          }
-        : {}),
-      ...(shouldClearStagedLaunchTrain
-        ? {
-            isMoving: false,
-            lineMapVisible: false,
-            occupancySegmentId: undefined,
-            status: 'WAIT' as const,
-          }
-        : {}),
+      ...(clearLaunchTrain ? { isMoving: false, lineMapVisible: false, status: 'WAIT' as const } : {}),
+      ...(handedOver ? { timetablePlayback: true } : {}),
       doorFailureState: undefined,
       itamaAuthorisedPreparationConfirmed: false,
       itamaGranted: true,
@@ -353,6 +365,19 @@ function resetTrainingScenarioTrainCommandState(
       itamaStatus: 'GRANTED',
       readinessMode: 'MAINLINE_SERVICE',
     }
+
+    if (clearLaunchTrain) {
+      delete next.occupancySegmentId
+    }
+
+    // A commanded move stops where it is; a hand-set destination is forgotten.
+    if (next.movement) {
+      next.isMoving = false
+    }
+
+    delete next.movement
+    delete next.arrivalDestination
+    return next
   })
 }
 
@@ -411,6 +436,13 @@ export function applyTrainingScenarioRuntimeEvent(
 
     next = result.next
     completedTaskIds.push(taskId)
+  }
+
+  // Train Door Fault: an accepted release of the faulted train itself is what
+  // marks it away (doorFaultLesson.ts). The event's own train, already checked
+  // to be the scenario's train above.
+  if ('trainId' in event && scenarioTaskIds.includes('dispatchTrain')) {
+    next = markDoorFaultRelease(next, event.trainId)
   }
 
   const trainSelectionNotice = event.type === 'TRAIN_SELECTED'

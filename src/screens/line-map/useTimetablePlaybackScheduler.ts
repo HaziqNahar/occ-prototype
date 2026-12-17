@@ -4,6 +4,7 @@ import {
   getTimetableClockNow,
   scaleTimetablePlaybackPlansForClock,
 } from '../../timetableClockState'
+import { serverNowMs } from '../../serverTime'
 import type { OccSessionState, RouteControlMode } from '../../types'
 import {
   TIMETABLE_PLAYBACK_REFRESH_MS,
@@ -23,10 +24,10 @@ import {
   scheduleTimetablePlaybackPlans,
 } from './timetablePlaybackController'
 import type { TimetablePlaybackSessionUpdater } from './timetablePlaybackController'
+import { getSecondsIntoTimetableDay } from './timetableServiceState'
 
 type TimetablePlaybackSchedulerOptions = {
   blockedTrainIds: ReadonlySet<string>
-  cancelTrainRouteAnimation: () => void
   routeControlModes: Record<string, RouteControlMode>
   session: OccSessionState
   updateSession: TimetablePlaybackSessionUpdater
@@ -34,13 +35,12 @@ type TimetablePlaybackSchedulerOptions = {
 
 export default function useTimetablePlaybackScheduler({
   blockedTrainIds,
-  cancelTrainRouteAnimation,
   routeControlModes,
   session,
   updateSession,
 }: TimetablePlaybackSchedulerOptions) {
   const [playbackTick, setPlaybackTick] = useState(0)
-  const [diagnosticsNow, setDiagnosticsNow] = useState(() => new Date())
+  const [diagnosticsNow, setDiagnosticsNow] = useState(() => new Date(serverNowMs()))
   const planTimeoutsRef = useRef(new Map<string, number[]>())
   const scheduledPlanKeysRef = useRef(new Set<string>())
   const scopeKeyRef = useRef('')
@@ -71,25 +71,22 @@ export default function useTimetablePlaybackScheduler({
       return
     }
 
-    cancelTrainRouteAnimation()
     cancelPlayback()
-  }, [cancelPlayback, cancelTrainRouteAnimation, session.scenarioMode, session.scenarioStep])
+  }, [cancelPlayback, session.scenarioMode, session.scenarioStep])
 
   useEffect(() => {
-    const refreshMs = session.timetableClock.mode === 'PLAYBACK'
-      ? 1000
-      : TIMETABLE_PLAYBACK_REFRESH_MS
     const intervalId = window.setInterval(() => {
       setPlaybackTick((current) => current + 1)
-      setDiagnosticsNow(new Date())
-    }, refreshMs)
+      setDiagnosticsNow(new Date(serverNowMs()))
+    }, TIMETABLE_PLAYBACK_REFRESH_MS)
 
     return () => window.clearInterval(intervalId)
-  }, [session.timetableClock.mode])
+  }, [])
 
   useEffect(() => {
     const playbackClock = latestSessionRef.current.timetableClock
-    const playbackNow = getTimetableClockNow(playbackClock, new Date())
+    // The timetable runs on the session's clock at the server's time.
+    const playbackNow = getTimetableClockNow(playbackClock, serverNowMs())
     const scopeKey = [
       createTimetablePlaybackScopeKey(
         session.sessionMeta.createdAt,
@@ -101,6 +98,12 @@ export default function useTimetablePlaybackScheduler({
     if (scopeKeyRef.current !== scopeKey) {
       cancelPlayback()
       scopeKeyRef.current = scopeKey
+    }
+
+    // A held clock (a loaded lesson before Start, or paused): every
+    // timetable train stays where it is.
+    if (playbackClock.mode === 'HELD') {
+      return
     }
 
     const timetableRowsForAutomaticMovement = filterTimetableRowsForAutomaticMovement(
@@ -163,6 +166,7 @@ export default function useTimetablePlaybackScheduler({
       playbackPlans,
       activeTrainIds,
       heldTrainIds,
+      { nowSeconds: getSecondsIntoTimetableDay(playbackNow), rows: timetableRowsForAutomaticMovement },
     ))
 
     playbackPlans.forEach((plan) => {

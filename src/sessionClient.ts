@@ -1,9 +1,13 @@
 import { buildOccApiUrl, getOccBackendBaseUrl } from './backendClient'
+import { shouldResyncServerClock, syncServerClock } from './serverClock'
+import { serverNowMs } from './serverTime'
+import type { LessonIdentity } from './runWindows'
 import type {
   SessionCommandRequest,
   SessionCommandResponse,
   SessionSnapshotMessage,
   SessionUpdateMessage,
+  SettleCommandResponse,
   StaleSessionResponse,
 } from './session-commands/protocol'
 import type {
@@ -16,15 +20,17 @@ import type {
 } from './types'
 
 // The browser's connection to the server: commands go up, the session's
-// snapshot and deltas come back down an event stream. Monitor launches also
-// travel over a SharedWorker and BroadcastChannel so the three windows on one
-// PC can open each other without the backend.
+// snapshot and deltas come back down an event stream. Windows of one browser
+// profile showing the same exercise share one stream through a SharedWorker
+// (sessionStreamWorker.ts, OCC-20); a browser without it opens one per window.
+// Monitor launches also travel over a SharedWorker and BroadcastChannel so the
+// three windows on one PC can open each other without the backend.
 
 const OCC_MONITOR_CHANNEL = 'sbs-occ-monitor-launch'
 const EVENTS_RETRY_MS = 2000
-// The server sends a heartbeat every 25 s; this long without any message means
-// the link is dead even if the browser has not noticed.
-const EVENTS_SILENCE_MS = 60_000
+// The server sends a heartbeat every 5 s; 12 s without any message (two
+// missed beats) means the link is lost even if the browser has not noticed.
+export const EVENTS_SILENCE_MS = 12_000
 
 type MonitorLaunchPayload = SessionMonitorLaunch & {
   type: 'monitor-launch:request'
@@ -37,7 +43,7 @@ export type MonitorLaunchRequest = MonitorLaunchPayload & {
 type ServerMessage =
   | SessionSnapshotMessage
   | SessionUpdateMessage
-  | { type: 'heartbeat' }
+  | { serverNow?: number; type: 'heartbeat' }
   | (MonitorLaunchPayload & { transport?: MonitorLaunchTransport })
 
 export type ScreenRegistration = {
@@ -48,14 +54,37 @@ export type ScreenRegistration = {
   wantsSimulation?: boolean
 }
 
+// What a command's request came back with. `refused`: the server turned the
+// request down before looking at the command (a bad request, another
+// trainee's exercise); it changed nothing.
 export type CommandSendResult =
-  | { response: SessionCommandResponse; signedOut?: undefined; stale?: undefined }
-  | { signedOut?: undefined; snapshot: StaleSessionResponse; stale: true }
-  | { signedOut: true; stale?: undefined }
+  | { refused?: undefined; response: SessionCommandResponse; signedOut?: undefined; stale?: undefined }
+  | { refused?: undefined; signedOut?: undefined; snapshot: StaleSessionResponse; stale: true }
+  | { refused?: undefined; signedOut: true; stale?: undefined }
+  | { reason: string; refused: true; signedOut?: undefined; stale?: undefined }
+
+export type CommandSettleResult =
+  | { response: SettleCommandResponse; signedOut?: undefined }
+  | { response?: undefined; signedOut: true }
+
+export type SimulationClaimResult = {
+  // Why it was refused without a look: the window showed an earlier lesson
+  // (stale_lesson) or is from an older build (outdated_client).
+  error?: 'outdated_client' | 'stale_lesson'
+  owner: boolean
+}
 
 type SessionClientOptions = {
+  // The lesson and run this window shows now (runWindows.ts), sent with each
+  // offer to run the train simulation; null before the first snapshot.
+  getLessonIdentity?: () => LessonIdentity | null
+  // The link to the server: true once the event stream delivers, false when
+  // it closes, a send fails, or it falls silent.
+  onLinkChange?: (connected: boolean) => void
   onMonitorLaunchRequest?: (request: MonitorLaunchRequest) => void
   onSnapshot: (message: SessionSnapshotMessage) => void
+  // The server answered that it has no session for this window to show.
+  onSessionUnavailable?: (message: string) => void
   onUpdate: (message: SessionUpdateMessage) => void
   // The exercise to show (session id or code); null follows the signed-in
   // person: a trainee's own exercise, otherwise Exercise 1.
@@ -81,11 +110,31 @@ function isMonitorLaunchMessage(message: { type?: string }): message is MonitorL
   return message.type === 'monitor-launch:request'
 }
 
-export function createSessionClient({ onMonitorLaunchRequest, onSignedOut, onSnapshot, onUpdate, sessionRef = null, sourceId, token }: SessionClientOptions) {
+type SharedStreamEvent =
+  | { key: string; streamId: string; type: 'stream:open' }
+  | { closed: boolean; key: string; type: 'stream:error' }
+  | { data: string; key: string; type: 'stream:message' }
+  | { key: string; type: 'stream:unsupported' }
+
+function canShareStream() {
+  return typeof window !== 'undefined' && 'SharedWorker' in window && Boolean(window.navigator.locks)
+}
+
+export function createSessionClient({ getLessonIdentity, onLinkChange, onMonitorLaunchRequest, onSessionUnavailable, onSignedOut, onSnapshot, onUpdate, sessionRef = null, sourceId, token }: SessionClientOptions) {
   const backendBaseUrl = getOccBackendBaseUrl()
   const requestedSession = sessionRef
   let channel: BroadcastChannel | null = null
   let eventSource: EventSource | null = null
+  // Shared mode: this window's port to the stream worker, and the lock that
+  // tells the worker this window is still alive.
+  let streamPort: MessagePort | null = null
+  let streamKey = ''
+  let releaseStreamLock: (() => void) | null = null
+  let shareStream = canShareStream()
+  // The shared stream's id on the server (worker-made, "shared-..."), and the
+  // last screen this window reported, to report again once that id is known.
+  let sharedStreamId: string | null = null
+  let lastScreen: ScreenRegistration | null = null
   let backendSse: SessionTransportHealth = backendBaseUrl === null ? 'UNAVAILABLE' : 'AVAILABLE'
   let broadcastChannel: SessionTransportHealth = 'UNAVAILABLE'
   let sharedWorker: SessionTransportHealth = 'UNAVAILABLE'
@@ -94,6 +143,14 @@ export function createSessionClient({ onMonitorLaunchRequest, onSignedOut, onSna
   let closed = false
   let reconnectTimer: number | undefined
   let lastEventAt = Date.now()
+  let linkConnected: boolean | null = null
+
+  const setLink = (connected: boolean) => {
+    if (linkConnected !== connected) {
+      linkConnected = connected
+      onLinkChange?.(connected)
+    }
+  }
 
   const apiUrl = (path: string, withSession = true) => {
     const url = new URL(buildOccApiUrl(backendBaseUrl ?? '', path), window.location.href)
@@ -137,15 +194,109 @@ export function createSessionClient({ onMonitorLaunchRequest, onSignedOut, onSna
     storage: 'UNAVAILABLE',
   })
 
-  const fetchSnapshot = async () => {
-    if (backendBaseUrl === null) {
-      return
+  // Sets this window's clock by the server's (serverClock.ts).
+  const syncClock = () => syncServerClock(async () => {
+    const response = await fetch(apiUrl('/api/time', false), { headers: { accept: 'application/json' } })
+
+    if (!response.ok) {
+      throw new Error('No server time.')
     }
 
+    return Number((await response.json() as { serverNow: unknown }).serverNow)
+  })
+  // Set again when a message's server time disagrees with ours (serverClock.ts),
+  // at most every 10 s.
+  let lastResyncAt = 0
+  const checkClock = (stampedServerNow: number | undefined) => {
+    const local = performance.now()
+
+    if (local - lastResyncAt > 10_000 && shouldResyncServerClock(serverNowMs(), stampedServerNow)) {
+      lastResyncAt = local
+      void syncClock()
+    }
+  }
+
+  const requestSnapshot = async () => {
     const response = checkSignedIn(await fetch(apiUrl('/api/session'), { headers: { ...authHeader, accept: 'application/json' } }))
 
     if (response.ok) {
       onSnapshot(await response.json() as SessionSnapshotMessage)
+      return
+    }
+
+    // The server has no session for this window to show (none yet, not
+    // this code, another trainee's): its reason.
+    if (response.status === 403 || response.status === 404) {
+      const answer = await response.json().catch(() => ({})) as { message?: unknown }
+
+      if (typeof answer.message === 'string') {
+        onSessionUnavailable?.(answer.message)
+      }
+    }
+  }
+
+  // One snapshot request at a time. Until its first snapshot a window asks
+  // for one on every change it hears of; asked again while one is on its
+  // way, it asks once more after that one, not once per change. The windows
+  // of one browser share its few connections to the server, so a burst of
+  // these held up the other windows' pages and sign-in (OCC-20).
+  let snapshotRequest: Promise<void> | null = null
+  let snapshotAgain = false
+
+  const fetchSnapshot = (): Promise<void> => {
+    if (backendBaseUrl === null) {
+      return Promise.resolve()
+    }
+
+    if (snapshotRequest) {
+      snapshotAgain = true
+      return snapshotRequest
+    }
+
+    const run = async () => {
+      try {
+        do {
+          snapshotAgain = false
+          await requestSnapshot()
+        } while (snapshotAgain && !closed)
+      } finally {
+        snapshotRequest = null
+      }
+    }
+
+    snapshotRequest = run()
+    return snapshotRequest
+  }
+
+  const reportScreen = (screen: ScreenRegistration) => {
+    if (backendBaseUrl === null) {
+      return
+    }
+
+    const streamId = shareStream && sharedStreamId ? { streamId: sharedStreamId } : {}
+    const identity = getLessonIdentity?.() ?? null
+
+    void postJson('/api/session/screens', { ...screen, ...streamId, ...(identity ?? {}), sourceId, transport: getTransportSnapshot() }).catch(() => {
+      // Presence is informational; the next heartbeat retries.
+    })
+  }
+
+  const handleServerMessage = (data: string) => {
+    const payload = JSON.parse(data) as ServerMessage
+
+    lastEventAt = Date.now()
+    setLink(true)
+
+    if ('serverNow' in payload) {
+      checkClock(payload.serverNow)
+    }
+
+    if (isMonitorLaunchMessage(payload)) {
+      acceptMonitorLaunchRequest(payload, 'backend')
+    } else if (payload.type === 'session:snapshot') {
+      onSnapshot(payload)
+    } else if (payload.type === 'session:update') {
+      onUpdate(payload)
     }
   }
 
@@ -155,6 +306,117 @@ export function createSessionClient({ onMonitorLaunchRequest, onSignedOut, onSna
       return
     }
 
+    if (shareStream) {
+      connectSharedEvents()
+      return
+    }
+
+    connectDirectEvents()
+  }
+
+  // Joins this profile's stream for the exercise (OCC-20).
+  const connectSharedEvents = () => {
+    const eventUrl = new URL(apiUrl('/api/session/events'))
+
+    // EventSource cannot send headers, so the stream takes the token in its address.
+    eventUrl.searchParams.set('token', token)
+    // The worker adds the stream's own id; this window's id is not in it.
+    streamKey = eventUrl.toString()
+
+    const streamUrl = streamKey
+    const portId = createSourceId()
+    let port: MessagePort
+
+    try {
+      const streamWorker = new SharedWorker(new URL('./sessionStreamWorker.ts', import.meta.url), {
+        name: 'sbs-occ-session-stream',
+        type: 'module',
+      })
+
+      streamWorker.onerror = () => fallBackToDirect()
+      port = streamWorker.port
+    } catch {
+      fallBackToDirect()
+      return
+    }
+
+    streamPort = port
+    lastEventAt = Date.now()
+    port.onmessage = (event: MessageEvent<SharedStreamEvent>) => {
+      const message = event.data
+
+      if (closed || message.key !== streamKey) {
+        return
+      }
+
+      if (message.type === 'stream:unsupported') {
+        fallBackToDirect()
+      } else if (message.type === 'stream:open') {
+        backendSse = 'CONNECTED'
+        lastEventAt = Date.now()
+
+        // The server closes this window if its stream closes for good (the
+        // browser closed or crashed): tell it which stream carries it.
+        if (sharedStreamId !== message.streamId) {
+          sharedStreamId = message.streamId
+
+          if (lastScreen) {
+            reportScreen(lastScreen)
+          }
+        }
+
+        void syncClock()
+        // A stream already open sent its snapshot before this window joined.
+        void fetchSnapshot().catch(() => undefined)
+      } else if (message.type === 'stream:message') {
+        handleServerMessage(message.data)
+      } else {
+        setLink(false)
+        backendSse = message.closed ? 'ERROR' : 'AVAILABLE'
+      }
+    }
+    port.start()
+
+    // The lock lives as long as this window; the worker waits on it to drop
+    // the window's share when the window closes without saying so.
+    void window.navigator.locks.request(`occ-stream-port-${portId}`, () => new Promise<void>((resolve) => {
+      releaseStreamLock = resolve
+
+      if (closed || streamPort !== port) {
+        resolve()
+        return
+      }
+
+      port.postMessage({ key: streamKey, portId, type: 'stream:subscribe', url: streamUrl })
+    }))
+  }
+
+  const leaveSharedStream = () => {
+    if (streamPort) {
+      streamPort.postMessage({ key: streamKey, type: 'stream:unsubscribe' })
+      streamPort.close()
+      streamPort = null
+    }
+
+    releaseStreamLock?.()
+    releaseStreamLock = null
+  }
+
+  // The worker could not start or cannot hold streams: this window opens its own.
+  const fallBackToDirect = () => {
+    if (!shareStream) {
+      return
+    }
+
+    shareStream = false
+    leaveSharedStream()
+
+    if (!closed) {
+      connectDirectEvents()
+    }
+  }
+
+  const connectDirectEvents = () => {
     try {
       const eventUrl = new URL(apiUrl('/api/session/events'))
 
@@ -165,8 +427,12 @@ export function createSessionClient({ onMonitorLaunchRequest, onSignedOut, onSna
       lastEventAt = Date.now()
       eventSource.onopen = () => {
         backendSse = 'CONNECTED'
+        // The clock is set again on every (re)connect.
+        void syncClock()
       }
       eventSource.onerror = () => {
+        setLink(false)
+
         if (eventSource?.readyState !== EventSource.CLOSED) {
           backendSse = 'AVAILABLE'
           return
@@ -178,23 +444,11 @@ export function createSessionClient({ onMonitorLaunchRequest, onSignedOut, onSna
         eventSource.close()
 
         if (!closed) {
-          reconnectTimer = window.setTimeout(connectEvents, EVENTS_RETRY_MS)
+          reconnectTimer = window.setTimeout(connectDirectEvents, EVENTS_RETRY_MS)
         }
       }
       // Every (re)connect starts with a snapshot, so a missed delta is recovered.
-      eventSource.onmessage = (event: MessageEvent<string>) => {
-        const payload = JSON.parse(event.data) as ServerMessage
-
-        lastEventAt = Date.now()
-
-        if (isMonitorLaunchMessage(payload)) {
-          acceptMonitorLaunchRequest(payload, 'backend')
-        } else if (payload.type === 'session:snapshot') {
-          onSnapshot(payload)
-        } else if (payload.type === 'session:update') {
-          onUpdate(payload)
-        }
-      }
+      eventSource.onmessage = (event: MessageEvent<string>) => handleServerMessage(event.data)
     } catch {
       backendSse = 'ERROR'
       eventSource = null
@@ -243,13 +497,24 @@ export function createSessionClient({ onMonitorLaunchRequest, onSignedOut, onSna
   connectBroadcastChannel()
 
   const watchdog = window.setInterval(() => {
-    if (!closed && eventSource && Date.now() - lastEventAt > EVENTS_SILENCE_MS) {
+    if (closed || Date.now() - lastEventAt <= EVENTS_SILENCE_MS) {
+      return
+    }
+
+    if (streamPort) {
+      setLink(false)
+      backendSse = 'ERROR'
+      // The worker reconnects the shared stream once for all its windows.
+      streamPort.postMessage({ key: streamKey, type: 'stream:restart' })
+      lastEventAt = Date.now()
+    } else if (eventSource) {
+      setLink(false)
       backendSse = 'ERROR'
       eventSource.close()
       window.clearTimeout(reconnectTimer)
-      connectEvents()
+      connectDirectEvents()
     }
-  }, EVENTS_SILENCE_MS / 4)
+  }, 1000)
 
   return {
     close: () => {
@@ -257,6 +522,7 @@ export function createSessionClient({ onMonitorLaunchRequest, onSignedOut, onSna
       window.clearTimeout(reconnectTimer)
       window.clearInterval(watchdog)
       eventSource?.close()
+      leaveSharedStream()
       worker?.port.close()
       channel?.close()
     },
@@ -264,7 +530,10 @@ export function createSessionClient({ onMonitorLaunchRequest, onSignedOut, onSna
     fetchSnapshot,
     // Throws when the backend cannot be reached.
     sendCommand: async (request: Omit<SessionCommandRequest, 'sourceId'>): Promise<CommandSendResult> => {
-      const response = await postJson('/api/session/commands', { ...request, sourceId })
+      const response = await postJson('/api/session/commands', { ...request, sourceId }).catch((error: unknown) => {
+        setLink(false)
+        throw error
+      })
 
       if (response.status === 409) {
         return { snapshot: await response.json() as StaleSessionResponse, stale: true }
@@ -274,31 +543,83 @@ export function createSessionClient({ onMonitorLaunchRequest, onSignedOut, onSna
         return { signedOut: true }
       }
 
+      // Turned down before it was looked at: nothing changed.
+      if (response.status >= 400 && response.status < 500) {
+        const answer = await response.json().catch(() => ({})) as { message?: unknown }
+
+        return { reason: typeof answer.message === 'string' ? answer.message : `Refused (${response.status}).`, refused: true }
+      }
+
+      // A server error or no answer: it may or may not have taken effect.
       if (!response.ok) {
         throw new Error(`Backend command failed (${response.status}).`)
       }
 
       return { response: await response.json() as SessionCommandResponse }
     },
-    // Presence: the console shows which monitors are open.
-    registerScreen: (screen: ScreenRegistration) => {
+    // What became of a command whose answer did not arrive (R5). Throws when
+    // the backend cannot be reached.
+    settleCommand: async (commandId: string): Promise<CommandSettleResult> => {
+      const response = await postJson('/api/session/commands/settle', { commandId }).catch((error: unknown) => {
+        setLink(false)
+        throw error
+      })
+
+      if (response.status === 401) {
+        return { signedOut: true }
+      }
+
+      if (!response.ok) {
+        throw new Error(`Backend settle failed (${response.status}).`)
+      }
+
+      return { response: await response.json() as SettleCommandResponse }
+    },
+    // This window closed or left its monitor page: the server marks it closed
+    // at once (and frees the trains if it ran them). Sent so that it still
+    // goes out while the page unloads.
+    closeScreen: async (): Promise<void> => {
       if (backendBaseUrl === null) {
         return
       }
 
-      void postJson('/api/session/screens', { ...screen, sourceId, transport: getTransportSnapshot() }).catch(() => {
-        // Presence is informational; the next heartbeat retries.
+      await fetch(apiUrl('/api/session/screens/closed'), {
+        body: JSON.stringify({ sourceId }),
+        headers: { ...authHeader, 'content-type': 'application/json' },
+        keepalive: true,
+        method: 'POST',
+      }).then(() => undefined, () => {
+        // The heartbeat lapses instead; the console shows it closed within 45 s.
       })
     },
-    // Asks for the session's train simulation (takeover: even if another window has it).
-    claimSimulation: async (label: string, takeover = false) => {
+    // Presence: the console shows which monitors are open.
+    registerScreen: (screen: ScreenRegistration) => {
+      lastScreen = screen
+      reportScreen(screen)
+    },
+    // The window shows another lesson or run: it reports in again at once, so
+    // a Line Map's offer to run the trains names the lesson it now shows.
+    reportScreenAgain: () => {
+      if (lastScreen) {
+        reportScreen(lastScreen)
+      }
+    },
+    // Offers to run the session's timetable traffic for the lesson this window
+    // shows (identity); the server chooses.
+    claimSimulation: async (label: string, identity: LessonIdentity): Promise<SimulationClaimResult> => {
       if (backendBaseUrl === null) {
-        return true
+        return { owner: true }
       }
 
-      const response = await postJson('/api/session/simulation', { label, sourceId, takeover })
+      const response = await postJson('/api/session/simulation', { label, ...identity, sourceId })
 
-      return response.ok && (await response.json() as { owner: boolean }).owner
+      if (!response.ok) {
+        return { owner: false }
+      }
+
+      const answer = await response.json() as SimulationClaimResult
+
+      return { ...(answer.error ? { error: answer.error } : {}), owner: answer.owner === true }
     },
     // Monitor 02 asks for Monitor 01 and 03 over every available path; the
     // receiver de-duplicates by launchId.

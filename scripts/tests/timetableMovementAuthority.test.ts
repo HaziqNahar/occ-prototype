@@ -36,7 +36,7 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
 
 {
   const session = sessionWithRows([timetableRow()])
-  const [authority] = createTimetableMovementAuthorities(session, {}, new Date(2026, 0, 1, 10, 6, 0))
+  const [authority] = createTimetableMovementAuthorities(session, {}, new Date('2026-01-01T10:06:00+08:00'))
 
   assert.ok(authority)
   assert.equal(authority.allowed, true)
@@ -53,18 +53,18 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
   assert.equal(authority.lastRail, 'rail-652')
   assert.equal(authority.currentRail, authority.plan.steps[authority.currentStepIndex].segmentId)
   assert.equal(authority.nextRail, authority.plan.steps[authority.nextStepIndex ?? authority.currentStepIndex].segmentId)
-  assert.deepEqual(createAllowedTimetablePlaybackPlans(session, {}, new Date(2026, 0, 1, 10, 6, 0)), [authority.plan])
+  assert.deepEqual(createAllowedTimetablePlaybackPlans(session, {}, new Date('2026-01-01T10:06:00+08:00')), [authority.plan])
 }
 
 {
   const session = sessionWithRows([timetableRow()])
-  const [authority] = createTimetableMovementAuthorities(session, { SKG: 'OCCM' }, new Date(2026, 0, 1, 10, 6, 0))
+  const [authority] = createTimetableMovementAuthorities(session, { SKG: 'OCCM' }, new Date('2026-01-01T10:06:00+08:00'))
 
   assert.ok(authority)
   assert.equal(authority.allowed, false)
   assert.equal(authority.routeMode, 'OCCM')
   assert.equal(authority.blockedReason, 'SKG route mode is OCCM/manual')
-  assert.deepEqual(createAllowedTimetablePlaybackPlans(session, { SKG: 'OCCM' }, new Date(2026, 0, 1, 10, 6, 0)), [])
+  assert.deepEqual(createAllowedTimetablePlaybackPlans(session, { SKG: 'OCCM' }, new Date('2026-01-01T10:06:00+08:00')), [])
 }
 
 {
@@ -81,12 +81,12 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
         : train
     )),
   }
-  const [authority] = createTimetableMovementAuthorities(session, {}, new Date(2026, 0, 1, 10, 6, 0))
+  const [authority] = createTimetableMovementAuthorities(session, {}, new Date('2026-01-01T10:06:00+08:00'))
 
   assert.ok(authority)
   assert.equal(authority.allowed, false)
   assert.equal(authority.blockedReason, 'Train 312 ITAMA is not granted')
-  assert.deepEqual(createAllowedTimetablePlaybackPlans(session, {}, new Date(2026, 0, 1, 10, 6, 0)), [])
+  assert.deepEqual(createAllowedTimetablePlaybackPlans(session, {}, new Date('2026-01-01T10:06:00+08:00')), [])
 }
 
 {
@@ -103,12 +103,12 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
         : train
     )),
   }
-  const [authority] = createTimetableMovementAuthorities(session, {}, new Date(2026, 0, 1, 10, 6, 0))
+  const [authority] = createTimetableMovementAuthorities(session, {}, new Date('2026-01-01T10:06:00+08:00'))
 
   assert.ok(authority)
   assert.equal(authority.allowed, false)
   assert.equal(authority.blockedReason, 'Train 312 readiness is not Mainline Service')
-  assert.deepEqual(createAllowedTimetablePlaybackPlans(session, {}, new Date(2026, 0, 1, 10, 6, 0)), [])
+  assert.deepEqual(createAllowedTimetablePlaybackPlans(session, {}, new Date('2026-01-01T10:06:00+08:00')), [])
 }
 
 {
@@ -128,12 +128,12 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
       },
     ],
   }
-  const [authority] = createTimetableMovementAuthorities(session, {}, new Date(2026, 0, 1, 10, 0, 0))
+  const [authority] = createTimetableMovementAuthorities(session, {}, new Date('2026-01-01T10:00:00+08:00'))
 
   assert.ok(authority)
   assert.equal(authority.allowed, true)
   assert.equal(authority.blockedReason, undefined)
-  assert.deepEqual(createAllowedTimetablePlaybackPlans(session, {}, new Date(2026, 0, 1, 10, 0, 0)), [authority.plan])
+  assert.deepEqual(createAllowedTimetablePlaybackPlans(session, {}, new Date('2026-01-01T10:00:00+08:00')), [authority.plan])
 }
 
 {
@@ -145,10 +145,10 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
       originTime: '10:00:00',
       stationPoint: 'PGLS',
     }),
-  ], {}, new Date(2026, 0, 1, 10, 2, 0))
+  ], {}, new Date('2026-01-01T10:02:00+08:00'))
 
   assert.ok(authority)
-  assert.equal(authority.currentRail, 'rail-1106')
+  assert.equal(authority.currentRail, 'rail-1102', 'left PGC at its 10:00 departure, not 13.5 s later (B1)')
   assert.equal(authority.allowed, true)
   assert.equal(authority.blockedReason, undefined)
 }
@@ -182,7 +182,8 @@ function sessionWithRows(rows: TimetableRow[]): OccSessionState {
       },
     ],
   }
-  const [authority] = createTimetableMovementAuthorities(session, {}, new Date(2026, 0, 1, 5, 35, 0))
+  // On time after its 05:33:20 SKG departure (B1: no 13.5 s lag added after the SKG stop).
+  const [authority] = createTimetableMovementAuthorities(session, {}, new Date('2026-01-01T05:34:45+08:00'))
 
   assert.ok(authority)
   assert.equal(authority.trainId, '301')

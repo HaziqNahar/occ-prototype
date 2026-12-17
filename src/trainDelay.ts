@@ -1,3 +1,4 @@
+import { serverNowMs } from './serverTime'
 import type { TrainState, TrainStatus } from './types'
 
 // A train runs late for as long as it is held: from the hold until it runs
@@ -5,7 +6,7 @@ import type { TrainState, TrainStatus } from './types'
 // (WAIT) is still standing, so it stays late. The timetable regulation graph
 // shows this as the train's deviation.
 
-export function updateTrainDelay(train: TrainState, nextStatus: TrainStatus, nowMs = Date.now()): TrainState {
+export function updateTrainDelay(train: TrainState, nextStatus: TrainStatus, nowMs: number): TrainState {
   if (nextStatus === 'HOLD') {
     return train.heldSince === undefined ? { ...train, heldSince: nowMs } : train
   }
@@ -21,7 +22,7 @@ export function updateTrainDelay(train: TrainState, nextStatus: TrainStatus, now
   }
 }
 
-export function getTrainDelaySeconds(train: Pick<TrainState, 'heldSince' | 'lateSeconds'>, nowMs = Date.now()) {
+export function getTrainDelaySeconds(train: Pick<TrainState, 'heldSince' | 'lateSeconds'>, nowMs = serverNowMs()) {
   const heldSeconds = train.heldSince === undefined ? 0 : Math.max(0, Math.round((nowMs - train.heldSince) / 1000))
 
   return (train.lateSeconds ?? 0) + heldSeconds

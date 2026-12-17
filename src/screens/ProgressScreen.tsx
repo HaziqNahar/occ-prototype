@@ -3,12 +3,13 @@ import type { PublicUser } from '../accounts'
 import AppShell from '../components/AppShell'
 import ResultPill from '../components/ResultPill'
 import EmptyState from '../components/EmptyState'
+import PrintHeader from '../components/PrintHeader'
 import SelectField from '../components/SelectField'
 import { SkeletonBlock } from '../components/Skeleton'
+import { useDocumentTitle } from '../components/useDocumentTitle'
 import { exerciseApi } from '../exerciseClient'
 import type { TraineeAccount } from '../exerciseClient'
-import { getRunTime } from '../history'
-import type { RunSummary, TraineeProgress } from '../history'
+import type { TraineeProgress } from '../history'
 import { downloadCsv, formatRunTime, historyApi } from '../historyClient'
 import { exportFileName, progressToCsv } from '../historyExport'
 import type { AppRoute } from '../types'
@@ -19,106 +20,96 @@ type ProgressScreenProps = {
   user: PublicUser
 }
 
-const TREND_RUNS = 20
-
-// Scores of the last completed runs, oldest on the left: green dots passed,
-// amber ones need review.
-function ScoreTrend({ onOpen, runs }: { onOpen: (runId: string) => void; runs: RunSummary[] }) {
-  const points = runs
-    .filter((run) => run.completed)
-    .slice(0, TREND_RUNS)
-    .sort((left, right) => getRunTime(left).localeCompare(getRunTime(right)))
-
-  if (points.length < 2) {
-    return <p className="empty-note">The trend shows after two completed runs.</p>
-  }
-
-  const width = 1100
-  const height = 200
-  const pad = { bottom: 22, left: 34, right: 12, top: 12 }
-  const x = (index: number) => pad.left + (index * (width - pad.left - pad.right)) / (points.length - 1)
-  const y = (score: number) => pad.top + ((100 - score) * (height - pad.top - pad.bottom)) / 100
-
-  return (
-    <>
-      <svg className="score-trend" role="img" aria-label={`Scores of the last ${points.length} completed runs`} viewBox={`0 0 ${width} ${height}`}>
-        {[0, 50, 100].map((score) => (
-          <g key={score}>
-            <line className="score-trend-grid" x1={pad.left} x2={width - pad.right} y1={y(score)} y2={y(score)} />
-            <text className="score-trend-axis" x={pad.left - 8} y={y(score) + 4} textAnchor="end">{score}</text>
-          </g>
-        ))}
-        <polyline className="score-trend-line" points={points.map((run, index) => `${x(index)},${y(run.score)}`).join(' ')} />
-        {points.map((run, index) => {
-          const [cx, cy] = [x(index), y(run.score)]
-          const passed = run.result === 'PASS'
-  
-          return (
-            <g className="score-trend-point" key={run.id} onClick={() => onOpen(run.id)}>
-              <title>{`${run.scenarioTitle} · ${passed ? 'Pass' : 'Needs review'} · ${run.score}% · ${formatRunTime(getRunTime(run))}`}</title>
-              <circle className="score-trend-hit" cx={cx} cy={cy} r={14} />
-              {passed
-                ? <circle className="score-trend-dot is-pass" cx={cx} cy={cy} r={6} />
-                : <path className="score-trend-dot is-review" d={`M ${cx} ${cy - 8} L ${cx + 8} ${cy} L ${cx} ${cy + 8} L ${cx - 8} ${cy} Z`} />}
-            </g>
-          )
-        })}
-      </svg>
-      <p className="score-trend-legend">
-        <span><i className="is-pass" aria-hidden="true" /> Passed</span>
-        <span><i className="is-review" aria-hidden="true" /> Needs review</span>
-        <span>Click a point to open the run.</span>
-      </p>
-    </>
-  )
-}
-
-// One trainee's record: totals, the score trend, each scenario's pass rate and
-// recent runs. Trainees see their own; trainers choose.
+// One trainee's record: totals, how many runs of each scenario passed, and
+// recent runs. Counts, never a rate or score (M8). Trainees see their own;
+// trainers choose.
 function ProgressScreen({ onNavigate, onSignOut, user }: ProgressScreenProps) {
   const isTrainer = user.role === 'trainer'
   const [traineeId, setTraineeId] = useState(() => (
     isTrainer ? new URLSearchParams(window.location.search).get('trainee') ?? '' : user.id
   ))
   const [trainees, setTrainees] = useState<TraineeAccount[]>([])
-  const [traineesLoaded, setTraineesLoaded] = useState(false)
+  // The trainee list: loading, loaded, or not loaded with a retry (OCC-17).
+  const [traineeList, setTraineeList] = useState<'loading' | 'loaded' | 'failed'>('loading')
+  const [traineesAttempt, setTraineesAttempt] = useState(0)
   const [progress, setProgress] = useState<TraineeProgress | null>(null)
-  const [error, setError] = useState('')
+  // A failed progress request, kept with the trainee it was for.
+  const [failedFor, setFailedFor] = useState<string | null>(null)
+  const [progressAttempt, setProgressAttempt] = useState(0)
+  // The chosen trainee stays chosen while the list reloads.
   const chosenId = traineeId || (isTrainer ? trainees[0]?.id ?? '' : user.id)
 
   useEffect(() => {
-    if (isTrainer) {
-      void exerciseApi.trainees().then((result) => {
-        setTrainees(result.trainees)
-        setTraineesLoaded(true)
-      }).catch(() => undefined)
+    if (!isTrainer) {
+      return undefined
     }
-  }, [isTrainer])
+
+    let current = true
+
+    void exerciseApi.trainees().then((result) => {
+      if (current) {
+        setTrainees(result.trainees)
+        setTraineeList('loaded')
+      }
+    }).catch(() => {
+      if (current) {
+        setTraineeList('failed')
+      }
+    })
+
+    return () => {
+      current = false
+    }
+  }, [isTrainer, traineesAttempt])
 
   useEffect(() => {
     if (!chosenId) {
-      return
+      return undefined
     }
 
     if (isTrainer) {
       window.history.replaceState(null, '', `/progress?trainee=${encodeURIComponent(chosenId)}`)
     }
 
+    let current = true
+
+    // A slow answer for a trainee chosen before is not shown for this one.
     void historyApi.progress(isTrainer ? chosenId : undefined)
       .then((result) => {
-        setProgress(result.progress)
-        setError('')
+        if (current) {
+          setProgress(result.progress)
+          setFailedFor(null)
+        }
       })
-      .catch((loadError: Error) => setError(loadError.message))
-  }, [chosenId, isTrainer])
+      .catch(() => {
+        if (current) {
+          setFailedFor(chosenId)
+        }
+      })
+
+    return () => {
+      current = false
+    }
+  }, [chosenId, isTrainer, progressAttempt])
 
   const shown = progress?.trainee.id === chosenId ? progress : null
+  const progressFailed = Boolean(chosenId) && failedFor === chosenId && !shown
+  const retryTrainees = () => {
+    setTraineeList('loading')
+    setTraineesAttempt((attempt) => attempt + 1)
+  }
+  const retryProgress = () => {
+    setFailedFor(null)
+    setProgressAttempt((attempt) => attempt + 1)
+  }
   const totals = shown?.totals
   const openRun = (runId: string) => onNavigate(
     '/history',
     `?run=${encodeURIComponent(runId)}${isTrainer ? `&trainee=${encodeURIComponent(chosenId)}` : ''}`,
   )
-  const passRate = totals?.completed ? Math.round((totals.passed / totals.completed) * 100) : 0
+  const title = isTrainer ? 'Trainee progress' : 'My progress'
+
+  useDocumentTitle(title)
 
   return (
     <AppShell
@@ -135,12 +126,25 @@ function ProgressScreen({ onNavigate, onSignOut, user }: ProgressScreenProps) {
       onSignOut={onSignOut}
       pageClassName="history-page"
       subtitle={!isTrainer && shown ? shown.trainee.name : undefined}
-      title={isTrainer ? 'Trainee progress' : 'My progress'}
+      title={title}
       user={user}
     >
-      {error && <p className="trainer-console-notice is-warning" role="alert">{error}</p>}
+      <PrintHeader />
 
-      {isTrainer && traineesLoaded && trainees.length === 0 ? (
+      {isTrainer && traineeList === 'failed' && (
+        <p className="trainer-console-notice is-warning" role="alert">
+          Trainee list not loaded.{' '}
+          <button type="button" onClick={retryTrainees}>Try again</button>
+        </p>
+      )}
+      {progressFailed && (
+        <p className="trainer-console-notice is-warning" role="alert">
+          Progress not loaded.{' '}
+          <button type="button" onClick={retryProgress}>Try again</button>
+        </p>
+      )}
+
+      {isTrainer && traineeList === 'loaded' && trainees.length === 0 ? (
         <section className="trainer-console-panel">
           <EmptyState
             action={user.admin && <button type="button" onClick={() => onNavigate('/admin')}>Go to People</button>}
@@ -149,7 +153,7 @@ function ProgressScreen({ onNavigate, onSignOut, user }: ProgressScreenProps) {
             title="No trainees yet"
           />
         </section>
-      ) : isTrainer && (
+      ) : isTrainer && traineeList !== 'failed' && (
         <div className="table-filters">
           <SelectField
             ariaLabel="Trainee"
@@ -160,7 +164,7 @@ function ProgressScreen({ onNavigate, onSignOut, user }: ProgressScreenProps) {
         </div>
       )}
 
-      {chosenId && !shown && !error && (
+      {((chosenId && !shown && !progressFailed) || (isTrainer && !chosenId && traineeList === 'loading')) && (
         <>
           <div className="stat-tiles">
             {[0, 1, 2, 3].map((index) => <SkeletonBlock height={82} key={index} />)}
@@ -178,46 +182,30 @@ function ProgressScreen({ onNavigate, onSignOut, user }: ProgressScreenProps) {
               <div><dt>Completed</dt><dd>{totals.completed}</dd></div>
               <div>
                 <dt>Passed</dt>
-                <dd>{totals.passed}{totals.completed > 0 && <small> · {passRate}%</small>}</dd>
+                <dd>{totals.passed}{totals.completed > 0 && <small> of {totals.completed}</small>}</dd>
               </div>
-              <div><dt>Average score</dt><dd>{totals.completed ? `${totals.averageScore}%` : '—'}</dd></div>
+              <div><dt>Failed</dt><dd>{totals.failed}</dd></div>
             </dl>
-          </section>
-
-          <section className="trainer-console-panel" aria-labelledby="progress-trend-heading">
-            <h2 id="progress-trend-heading">Score over time</h2>
-            <ScoreTrend onOpen={openRun} runs={shown.runs} />
           </section>
 
           <div className="progress-grid">
             <section className="trainer-console-panel" aria-labelledby="progress-scenarios-heading">
               <h2 id="progress-scenarios-heading">By scenario</h2>
               {shown.byScenario.length === 0 ? (
-                <EmptyState icon="chart" text="Scores appear here once a run is completed." title="No completed runs yet" />
+                <EmptyState icon="chart" text="Results appear here once a run has ended." title="No completed runs yet" />
               ) : (
                 <table className="data-table">
                   <thead>
-                    <tr><th>Scenario</th><th>Pass rate</th><th className="is-number">Best</th><th className="is-number">Average</th><th>Latest</th></tr>
+                    <tr><th>Scenario</th><th>Passed</th><th>Latest</th></tr>
                   </thead>
                   <tbody>
-                    {shown.byScenario.map((scenario) => {
-                      const rate = Math.round((scenario.passes / scenario.runs) * 100)
-
-                      return (
-                        <tr key={scenario.scenarioTitle}>
-                          <td>{scenario.scenarioTitle}</td>
-                          <td>
-                            <div className="rate-bar" title={`${rate}%`}>
-                              <span style={{ width: `${rate}%` }} />
-                            </div>
-                            <small className="rate-label">{scenario.passes} of {scenario.runs} passed</small>
-                          </td>
-                          <td className="is-number">{scenario.bestScore}%</td>
-                          <td className="is-number">{scenario.averageScore}%</td>
-                          <td title={formatRunTime(scenario.lastRunAt)}><ResultPill result={scenario.lastResult} /></td>
-                        </tr>
-                      )
-                    })}
+                    {shown.byScenario.map((scenario) => (
+                      <tr key={scenario.scenarioTitle}>
+                        <td>{scenario.scenarioTitle}</td>
+                        <td>{scenario.passes} of {scenario.runs}</td>
+                        <td title={formatRunTime(scenario.lastRunAt)}><ResultPill result={scenario.lastResult} /></td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               )}
@@ -237,7 +225,6 @@ function ProgressScreen({ onNavigate, onSignOut, user }: ProgressScreenProps) {
                           <small>{formatRunTime(run.startedAt ?? run.completedAt)}</small>
                         </span>
                         <ResultPill completed={run.completed} result={run.result} />
-                        <b>{run.score}%</b>
                       </button>
                     </li>
                   ))}

@@ -27,6 +27,11 @@ try {
     assert.equal(existsSync(path.join(dataDir, 'session.json.migrated')), true)
     assert.equal(existsSync(path.join(dataDir, 'occ-training.sqlite')), true)
     sessionCode = migrated.session.sessionMeta.code
+    // The imported run was going when the old server stopped: it comes back
+    // paused, its clock held, until the trainer resumes it.
+    assert.equal(migrated.session.scenarioMode, 'PAUSED')
+    assert.equal(migrated.session.timetableClock.mode, 'HELD')
+    assert.equal((await first.command(testTrainer, { state: 'RESUME', type: 'SET_SCENARIO_STATE' })).body.accepted, true)
 
     // Commands and screen joins go into the action log.
     await first.post('/api/session/screens', { label: 'Monitor 02 - Line Map', role: 'LINE_MAP', route: '/screen/line-map', sourceId: 'test-line-map' })
@@ -39,10 +44,11 @@ try {
 
     const commands = log.actions.filter((entry) => entry.kind === 'command' || entry.kind === 'screen.joined')
 
-    assert.deepEqual(commands.map((entry) => entry.kind), ['screen.joined', 'command', 'command'])
-    assert.equal(commands[1].action_type, 'TRAIN_HOLD')
-    assert.equal(commands[1].accepted, 0, 'a command for an unknown train is refused and logged')
-    assert.equal(commands[2].actor_id, 'alex.tan')
+    assert.deepEqual(commands.map((entry) => entry.kind), ['command', 'screen.joined', 'command', 'command'])
+    assert.equal(commands[0].action_type, 'SET_SCENARIO_STATE')
+    assert.equal(commands[2].action_type, 'TRAIN_HOLD')
+    assert.equal(commands[2].accepted, 0, 'a command for an unknown train is refused and logged')
+    assert.equal(commands[3].actor_id, 'alex.tan')
     assert.equal(first.stderr(), '', 'no warnings are printed (the SQLite experimental warning is silenced)')
     lastVersion = (await first.snapshot()).version
   } finally {
@@ -58,6 +64,7 @@ try {
     assert.equal(restored.session.sessionMeta.code, sessionCode)
     assert.ok(restored.version > lastVersion, 'versions keep rising, so screens left open accept the restarted server')
     assert.equal(restored.session.activeScenario.id, 'psd-fault-obstructed')
+    assert.equal(restored.session.scenarioMode, 'PAUSED', 'a restart pauses the run')
     assert.equal(restored.session.trains.find((train) => train.id === '320')?.doorFailureState, 'CYCLE_DOOR_REQUESTED')
 
     // A reset starts a new session, with its own log.

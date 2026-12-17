@@ -1,16 +1,25 @@
 import { completeScenarioTask, getScenarioTaskEvidenceLabel, updateScenarioTask } from '../scenarioWorkflow'
-import { updateSessionLifecycle } from '../sessionState'
 import type { OccSessionState, ScenarioTaskId } from '../types'
 import { getTrainingScenarioCompletionBlockers } from './assessment'
 import { getTrainingScenarioDefinition } from './definitions'
+import { getNotFinishedLine } from './notFinished'
+import { markRunLedgerStep } from './runLedger'
 import { appendTrainingScenarioEvidence } from './runtimeState'
 
+// Steps completed by live events or the trainer's Confirm. Completing a step
+// never changes the run's phase: only runState.ts does (a step done while the
+// run is paused is refused before it gets here).
+
+// One of the five checklist flags (select, ack, route, dispatch, complete),
+// set with its evidence row; the steps mapped to it are done with it.
 export function completeTrainingScenarioTask(
   current: OccSessionState,
   taskId: ScenarioTaskId,
   successText: string,
   source = 'IOS Scenario Runtime',
 ): { allowed: boolean; next: OccSessionState } {
+  // The trainer's Review step is earned only once every other step is done.
+  // (Complete still ends the run then: trainerCommands.ts.)
   if (taskId === 'completeScenario') {
     const blockers = getTrainingScenarioCompletionBlockers(current)
 
@@ -19,10 +28,7 @@ export function completeTrainingScenarioTask(
         allowed: false,
         next: {
           ...current,
-          scenarioNotice: {
-            text: `Cannot complete scenario. Open required tasks: ${blockers.map((task) => task.label).join(', ')}.`,
-            tone: 'warning' as const,
-          },
+          scenarioNotice: { text: getNotFinishedLine(current), tone: 'warning' as const },
         },
       }
     }
@@ -36,16 +42,11 @@ export function completeTrainingScenarioTask(
     allowed: true,
     next: {
       ...appendTrainingScenarioEvidence(current, source, getScenarioTaskEvidenceLabel(taskId), successText),
-      scenarioMode: taskId === 'completeScenario' ? 'COMPLETE' as const : current.scenarioMode === 'COMPLETE' ? 'COMPLETE' as const : 'RUNNING' as const,
       scenarioNotice: {
         text: successText,
         tone: taskId === 'completeScenario' ? 'success' as const : 'info' as const,
       },
       scenarioTasks: updateScenarioTask(current.scenarioTasks, taskId),
-      sessionMeta: updateSessionLifecycle(
-        current.sessionMeta,
-        taskId === 'completeScenario' ? 'COMPLETE' : 'RUNNING',
-      ),
     },
   }
 }
@@ -106,26 +107,25 @@ export function completeTrainingScenarioDefinitionTask(
   if (task.mappedTaskId) {
     const result = completeTrainingScenarioTask(current, task.mappedTaskId, detail, source)
 
-    if (result.allowed && task.runtimeOnly && options.allowRuntimeOnly) {
-      return {
-        allowed: true,
-        next: appendTrainingScenarioEvidence(result.next, source, task.label, detail),
-      }
+    if (!result.allowed) {
+      return result
     }
 
-    return result
+    const next = task.runtimeOnly && options.allowRuntimeOnly
+      ? appendTrainingScenarioEvidence(result.next, source, task.label, detail)
+      : result.next
+
+    return { allowed: true, next: markRunLedgerStep(next, task.id) }
   }
 
   return {
     allowed: true,
-    next: {
+    next: markRunLedgerStep({
       ...appendTrainingScenarioEvidence(current, source, task.label, detail),
-      scenarioMode: current.scenarioMode === 'COMPLETE' ? 'COMPLETE' as const : 'RUNNING' as const,
       scenarioNotice: {
         text: detail,
         tone: 'info' as const,
       },
-      sessionMeta: updateSessionLifecycle(current.sessionMeta, 'RUNNING'),
-    },
+    }, task.id),
   }
 }
